@@ -103,7 +103,7 @@ the_bloom_and_vignette_of_an_unreal_post_process_volume_are_a_lens_volume :: pro
             testing.expectf(t,abs(corner(look.lens.vignette)-1/(1.32*1.32))<1e-5,"the default vignette %v",look.lens.vignette)
         case "Global":
             found+=1
-            testing.expect(t,viewed && view.exposure.compensation==1,"its exposure is the View_Volume of the same entity")
+            testing.expect(t,viewed && view.exposure.compensation==1-unreal_scene.unreal_display_offset(),"its exposure is the View_Volume of the same entity")
             testing.expect(t,!bounded,"unbound: the whole world")
             testing.expect_value(t,look.zone.priority,i32(2))
             testing.expectf(t,abs(look.lens.bloom-share(2))<1e-5,"bloom %v",look.lens.bloom)

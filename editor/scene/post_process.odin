@@ -19,7 +19,7 @@ import "mirai:std/base"
 // Lens_Volume of the lens bridge on its entity); a volume is a View_Volume
 // where its box is, or everywhere when it is unbound, holding what it
 // overrides over what the unbound volumes below it and the defaults give.
-// Its exposure is the Exposure of the view and its saturation and contrast,
+// Its exposure is the Exposure of the view and its saturation, contrast and gamma,
 // a layer of the engine's ColorGrade. What has no equivalent is a warning.
 
 // What Unreal makes the defaults of the post process of the level, which it
@@ -107,7 +107,7 @@ setting_default :: proc(c:^Context,name:string) -> (value:[4]f64,text:string) {
     case "ColorCorrectionHighlightsMin":return {0.5,0,0,0},""
     case "ColorCorrectionHighlightsMax":return {1,0,0,0},""
     }
-    if strings.has_prefix(name,"ColorSaturation") || strings.has_prefix(name,"ColorContrast") {return {1,1,1,1},""}
+    if strings.has_prefix(name,"ColorSaturation") || strings.has_prefix(name,"ColorContrast") || strings.has_prefix(name,"ColorGamma") {return {1,1,1,1},""}
     return
 }
 
@@ -122,10 +122,11 @@ EXPOSURE_SETTINGS :: []string{
 // a Vector4 times its w, or a number.
 @(private)
 GRADE_PARAMETERS :: [?][2]string{
-    {"saturation","ColorSaturation"},{"contrast","ColorContrast"},
-    {"shadows_saturation","ColorSaturationShadows"},{"shadows_contrast","ColorContrastShadows"},{"shadows_end","ColorCorrectionShadowsMax"},
-    {"midtones_saturation","ColorSaturationMidtones"},{"midtones_contrast","ColorContrastMidtones"},
-    {"highlights_saturation","ColorSaturationHighlights"},{"highlights_contrast","ColorContrastHighlights"},
+    {"saturation","ColorSaturation"},{"contrast","ColorContrast"},{"gamma","ColorGamma"},
+    {"shadows_saturation","ColorSaturationShadows"},{"shadows_contrast","ColorContrastShadows"},{"shadows_gamma","ColorGammaShadows"},
+    {"shadows_end","ColorCorrectionShadowsMax"},
+    {"midtones_saturation","ColorSaturationMidtones"},{"midtones_contrast","ColorContrastMidtones"},{"midtones_gamma","ColorGammaMidtones"},
+    {"highlights_saturation","ColorSaturationHighlights"},{"highlights_contrast","ColorContrastHighlights"},{"highlights_gamma","ColorGammaHighlights"},
     {"highlights_start","ColorCorrectionHighlightsMin"},{"highlights_end","ColorCorrectionHighlightsMax"},
 }
 
@@ -245,6 +246,16 @@ post_bool :: proc(c:^Context,s:^Post_Settings,name:string) -> bool {
     return v
 }
 
+// The middle gray of Unreal's filmic tone curve, which it shows as itself on
+// the display: FilmToneMap matches an input of 0.18 to an output of 0.18.
+@(private)
+UNREAL_DISPLAY_GRAY :: 0.18
+
+// The EV by which Mirai's display transforms, which show the card a meter
+// takes as average as render.DISPLAY_GRAY, show it brighter than Unreal's
+// tone curve at the same exposure: what an exposure of Unreal's takes off.
+unreal_display_offset :: proc "contextless" () -> f32 {return math.log2(f32(render.DISPLAY_GRAY)/UNREAL_DISPLAY_GRAY)}
+
 // The exposure of post process settings; any is false when the volume or
 // camera they are of overrides none of it. aperture, when not zero, is that
 // of the lens of a cine camera, which Unreal takes as the f-number.
@@ -256,7 +267,7 @@ exposure_from :: proc(c:^Context,s:^Post_Settings,aperture:f32) -> (e:render.Exp
         if setting!="CameraShutterSpeed" && setting!="CameraISO" && setting!="DepthOfFieldFstop" {any||=post_own(s,setting)}
     }
     if post_enum(c,s,"AutoExposureMethod")=="AEM_Manual" {e.mode=.Manual}
-    e.compensation=f32(post_real(c,s,"AutoExposureBias"))
+    e.compensation=f32(post_real(c,s,"AutoExposureBias"))-unreal_display_offset()
     // Unreal exposes so that this brightness is white (1), where Mirai's meter
     // puts middle gray: the EV100 that gives that luminance white. It is an
     // EV100 of Unreal's when the project has the extended range (luminance

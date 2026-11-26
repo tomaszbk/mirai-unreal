@@ -811,8 +811,10 @@ entity, the imported meshes and the time.
   method (manual or automatic), compensation, adaptation speed, the physical camera (f, shutter and
   ISO) and the minimum and maximum brightness, which Unreal takes to white and Mirai to mid gray:
   the EV100 that makes that luminance white (Unreal's EV100 over `LuminanceMax` if the project
-  extends the range, luminance as UE4 if not). Its saturation and contrast, with those of shadows,
-  midtones and highlights and their limits, are a layer of the engine's `ColorGrade` (a `Grade`
+  extends the range, luminance as UE4 if not); the compensation is its bias less the 0.215 EV by
+  which Mirai's display transforms show middle gray brighter than Unreal's filmic curve, which shows
+  it as 0.18 (`unreal_display_offset`). Its saturation, contrast and gamma, with those of
+  shadows, midtones and highlights and their limits, are a layer of the engine's `ColorGrade` (a `Grade`
   material of the import, one per grade); the luminance it weighs them by is that of Mirai's working
   space, not Unreal's AP1. A camera's exposure is what it overrides over the unbound volumes. Bloom
   and vignette are a `Lens_Volume` of the `unreal_lens` bridge on the same entities

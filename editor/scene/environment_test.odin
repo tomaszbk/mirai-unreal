@@ -30,8 +30,8 @@ a_post_process_volume_blends_beyond_its_brush_as_in_unreal :: proc(t:^testing.T)
 // The post process of a level is Unreal's defaults everywhere, under each
 // volume with what it overrides over what the unbound volumes below it give:
 // a bound volume that overrides only the contrast keeps the exposure and the
-// saturation of the unbound one under it. Saturation and contrast are a
-// ColorGrade layer; without the lens plugin's bridge, bloom and vignette are
+// saturation of the unbound one under it. Saturation, contrast and gamma are
+// a ColorGrade layer; without the lens plugin's bridge, bloom and vignette are
 // a warning that names that plugin, apart from what has no equivalent.
 @(test)
 a_post_process_volume_overrides_unreals_defaults_over_the_volumes_below_it :: proc(t:^testing.T) {
@@ -64,6 +64,8 @@ a_post_process_volume_overrides_unreals_defaults_over_the_volumes_below_it :: pr
     room_settings:=fixture.bytes_make()
     fixture.bool_property(&room_settings,&l.w,"bOverride_ColorContrast",true)
     fixture.vector4_property(&room_settings,&l.w,"ColorContrast",{1,1,1,2})
+    fixture.bool_property(&room_settings,&l.w,"bOverride_ColorGamma",true)
+    fixture.vector4_property(&room_settings,&l.w,"ColorGamma",{1,0.5,1,0.5})
     room_props:=fixture.bytes_make()
     fixture.float_property(&room_props,&l.w,"Priority",2)
     fixture.struct_property(&room_props,&l.w,"Settings","PostProcessSettings",&room_settings)
@@ -110,17 +112,18 @@ a_post_process_volume_overrides_unreals_defaults_over_the_volumes_below_it :: pr
     }
     base_look,based:=looks["Post process"]
     if !testing.expect(t,based,"the look where no volume is") {return}
-    testing.expect_value(t,base_look.exposure.compensation,f32(1))
+    testing.expect_value(t,base_look.exposure.compensation,1-unreal_display_offset())
     testing.expect(t,base_look.layers[0].material=={},"Unreal's default grade leaves the image as it is")
     testing.expect(t,base_look.zone.priority<1,"under every volume")
     global_look:=looks["Global"]
-    testing.expect_value(t,global_look.exposure.compensation,f32(-1))
+    testing.expect_value(t,global_look.exposure.compensation,-1-unreal_display_offset())
     testing.expect_value(t,graded(t,&report,&types,global_look.layers[0].material,"saturation"),[4]f64{0.5,0.25,0.25,0})
     room_look,roomed:=looks["Room"]
     if !testing.expect(t,roomed,"the room is a View_Volume") {return}
-    testing.expect_value(t,room_look.exposure.compensation,f32(-1))
+    testing.expect_value(t,room_look.exposure.compensation,-1-unreal_display_offset())
     testing.expect_value(t,graded(t,&report,&types,room_look.layers[0].material,"saturation"),[4]f64{0.5,0.25,0.25,0})
     testing.expect_value(t,graded(t,&report,&types,room_look.layers[0].material,"contrast"),[4]f64{2,2,2,0})
+    testing.expect_value(t,graded(t,&report,&types,room_look.layers[0].material,"gamma"),[4]f64{0.5,0.25,0.5,0})
 }
 
 // A level without post process volumes looks as Unreal's defaults for its
@@ -159,7 +162,7 @@ a_level_without_post_process_volumes_has_unreals_default_look :: proc(t:^testing
         if !ok {continue}
         found=true
         testing.expect_value(t,e.name,"Post process")
-        testing.expect_value(t,look.exposure.compensation,f32(0.5))
+        testing.expect_value(t,look.exposure.compensation,0.5-unreal_display_offset())
         white:=render.ev100_white(1)
         testing.expectf(t,look.exposure.min_ev100==white && look.exposure.max_ev100==white,"a fixed exposure: %v",look.exposure)
     }
@@ -225,7 +228,7 @@ the_post_process_of_a_level_without_its_project_takes_the_defaults_of_a_new_unre
             found=true
             white:=render.ev100_white(test_case.white)
             testing.expectf(t,abs(look.exposure.min_ev100-white)<1e-4 && abs(look.exposure.max_ev100-white)<1e-4,"case %d: EV100 %v and %v, not %v",n,look.exposure.min_ev100,look.exposure.max_ev100,white)
-            testing.expect_value(t,look.exposure.compensation,f32(0.3))
+            testing.expect_value(t,look.exposure.compensation,0.3-unreal_display_offset())
         }
         testing.expectf(t,found,"case %d: the volume is in the scene",n)
     }
