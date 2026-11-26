@@ -1588,6 +1588,27 @@ a_lerp_alpha_of_another_width_is_its_first_component :: proc(t:^testing.T) {
     testing.expect(t,ok && value.x==0.25 && width_of(&g,g.nodes[n].args[2])==1)
 }
 
+// A lerp between ends of the same value is that value, one end of one
+// component standing for each of the other: no program computes it.
+@(test)
+a_lerp_between_ends_of_the_same_value_is_that_value :: proc(t:^testing.T) {
+    g:Graph
+    graph_init(&g,context.temp_allocator)
+    alpha:=component(&g,context_value(&g,.Vertex_Color,4),0)
+    Case :: struct {a,b:[4]f32,wa,wb:u8,folds:bool}
+    cases:=[]Case{
+        {{0,0,0,0},{0,0,0,0},1,3,true},
+        {{0.5,0.5,0.5,0},{0.5,0,0,0},3,1,true},
+        {{0.5,0,0,0},{0.5,0.5,0.25,0},1,3,false},
+    }
+    for c in cases {
+        n:=ternary(&g,.Lerp,constant(&g,c.a,c.wa),constant(&g,c.b,c.wb),alpha)
+        if !testing.expect(t,n!=NONE) {continue}
+        testing.expect_value(t,width_of(&g,n),3)
+        testing.expectf(t,is_constant(&g,n)==c.folds,"lerp(%v, %v) folds: %v",c.a,c.b,c.folds)
+    }
+}
+
 // The object of the point: the centre and radius of its bounds, its pivot
 // and positions between its space and the world.
 @(test)

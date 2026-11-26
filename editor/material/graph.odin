@@ -440,6 +440,18 @@ binary :: proc(g:^Graph,op:Op,a,b:u32) -> u32 {
     return node_add(g,{op=op,width=op==.Dot || op==.Less || op==.Less_Equal?1:width,args={first,second,NONE}})
 }
 
+// Whether a and b are constants of the same value in each of width
+// components, one of one component standing for each.
+@(private)
+constants_equal :: proc(g:^Graph,a,b:u32,width:u8) -> bool {
+    if !is_constant(g,a) || !is_constant(g,b) {return false}
+    na,nb:=g.nodes[a],g.nodes[b]
+    for i in 0..<int(width) {
+        if na.value[na.width==1?0:i]!=nb.value[nb.width==1?0:i] {return false}
+    }
+    return true
+}
+
 @(private)
 all_equal :: proc(g:^Graph,n:u32,value:f32) -> bool {
     node:=&g.nodes[n]
@@ -495,7 +507,7 @@ ternary :: proc(g:^Graph,op:Op,a,b,c:u32) -> u32 {
         if wc!=width && wc!=1 {return ternary(g,op,a,b,component(g,c,0))}
         if is_constant(g,c) && all_equal(g,c,0) {return convert(g,a,width)}
         if is_constant(g,c) && all_equal(g,c,1) {return convert(g,b,width)}
-        if a==b {return convert(g,a,width)}
+        if a==b || constants_equal(g,a,b,width) {return convert(g,a,width)}
     case .Clamp,.Smoothstep:
         width=common_width(common_width(wa,wb),wc)
         if op==.Clamp {width=wa}
