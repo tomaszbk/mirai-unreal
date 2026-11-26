@@ -12,11 +12,14 @@ Import :: struct {class_package,class,object:string,outer:i32}
 
 Export :: struct {class,outer:i32,name:string,data:[]u8}
 
+Custom_Version :: struct {guid:[4]u32,value:i32}
+
 Package :: struct {
     names:[dynamic]string,
     imports:[dynamic]Import,
     exports:[dynamic]Export,
     core_version:i32, // 0 leaves material inputs tagged, as before UE4 4.17
+    versions:[]Custom_Version, // saved besides those of Core and Framework
     allocator:mem.Allocator,
 }
 
@@ -202,12 +205,16 @@ package_bytes :: proc(p:^Package,package_name:string) -> []u8 {
     i32_put(&w,-7)
     u32_put(&w,864);u32_put(&w,522);u32_put(&w,0)
     versions:=0 if p.core_version==0 else 2
-    u32_put(&w,u32(versions))
+    u32_put(&w,u32(versions+len(p.versions)))
     if versions>0 {
         for word in CORE_GUID {u32_put(&w,word)}
         i32_put(&w,p.core_version)
         for word in FRAMEWORK_GUID {u32_put(&w,word)}
         i32_put(&w,37)
+    }
+    for version in p.versions {
+        for word in version.guid {u32_put(&w,word)}
+        i32_put(&w,version.value)
     }
     header_at:=len(w.bytes);u32_put(&w,0)
     text_put(&w,package_name)

@@ -579,7 +579,7 @@ expression_build :: proc(e:^Evaluator,o:Object,output:i32,scope:i32) -> Value {
         return {NONE,i32(len(e.aggregates)-1)}
     case "BreakMaterialAttributes":
         aggregate:=pin_value(e,o,"MaterialAttributes",scope)
-        attribute,known:=break_output(e,o,output)
+        attribute,known:=break_output(o,output)
         if aggregate.aggregate<0 || !known {return untranslated(e,o,"an output Mirai has no value for")}
         return nodes(e.aggregates[aggregate.aggregate][attribute])
     case "GetMaterialAttributes":
@@ -1542,20 +1542,54 @@ function_input :: proc(e:^Evaluator,o:Object,scope:i32) -> Value {
     return nodes(constant(g,value,width))
 }
 
+// The attribute of output of BreakMaterialAttributes o: the output its save
+// names is moved to where it is today as Unreal moves it when it loads
+// (DoMaterialAttributeReorder), by the versions of the package that holds
+// o and the inputs that read it.
 @(private)
-break_output :: proc(e:^Evaluator,o:Object,output:i32) -> (Attribute,bool) {
-    // The outputs of BreakMaterialAttributes, in its order; saves before
-    // anisotropy (UE4 518) have neither Anisotropy nor Tangent. X: the
-    // eight customized Vs and the shading model, which have no attribute.
+break_output :: proc(o:Object,output:i32) -> (Attribute,bool) {
+    // Today's outputs, in their order. X: the eight customized Vs and the
+    // shading model, which have no attribute.
     X :: Attribute(255)
-    modern:=[]Attribute{.Base_Color,.Metallic,.Specular,.Roughness,.Anisotropy,.Emissive,.Opacity,.Opacity_Mask,.Normal,.Tangent,
+    order:=[]Attribute{.Base_Color,.Metallic,.Specular,.Roughness,.Anisotropy,.Emissive,.Opacity,.Opacity_Mask,.Normal,.Tangent,
         .World_Position_Offset,.Subsurface_Color,.Clear_Coat,.Clear_Coat_Roughness,.Ambient_Occlusion,.Refraction,
         X,X,X,X,X,X,X,X,.Pixel_Depth_Offset,X,.Displacement}
-    older:=[]Attribute{.Base_Color,.Metallic,.Specular,.Roughness,.Emissive,.Opacity,.Opacity_Mask,.Normal,
-        .World_Position_Offset,.Displacement,.Displacement,.Subsurface_Color,.Clear_Coat,.Clear_Coat_Roughness,.Ambient_Occlusion,.Refraction}
-    order:=e.ue5 || o.pkg.p.summary.version_ue4>=518?modern:older
-    if output<0 || int(output)>=len(order) || order[output]==X {return {},false}
-    return order[output],true
+    index,ok:=break_reorder(&o.pkg.p,output)
+    if !ok || index<0 || int(index)>=len(order) || order[index]==X {return {},false}
+    return order[index],true
+}
+
+@(private) UE4_MATERIAL_ATTRIBUTES_REORDERING :: 219
+@(private) UE4_ADD_ROOTCOMPONENT_TO_FOLIAGEACTOR :: 381 // the closest version to the clear coat outputs
+@(private) RENDERING_ANISOTROPIC_MATERIAL :: 41
+@(private) UE5_MAIN_REMOVING_TESSELLATION_PARAMETERS :: 32
+
+// Where output of a BreakMaterialAttributes saved in p is among today's
+// outputs. ok is false for WorldDisplacement and TessellationMultiplier,
+// which Unreal removed with their connections.
+@(private)
+break_reorder :: proc(p:^unreal.Package,output:i32) -> (index:i32,ok:bool) {
+    index=output
+    if p.summary.version_ue4<UE4_MATERIAL_ATTRIBUTES_REORDERING {
+        switch index {
+        case 4:index=7
+        case 5:index=4
+        case 6:index=5
+        case 7:index=6
+        }
+    }
+    if p.summary.version_ue4<UE4_ADD_ROOTCOMPONENT_TO_FOLIAGEACTOR && index>=12 {index+=2}
+    // Anisotropy went in before Emissive, and Tangent before WorldPositionOffset.
+    if rendering,_:=unreal.custom_version(p,unreal.RENDERING_OBJECT_VERSION);rendering<RENDERING_ANISOTROPIC_MATERIAL {
+        old:=index
+        if old>=4 {index+=1}
+        if old>=8 {index+=1}
+    }
+    if main,_:=unreal.custom_version(p,unreal.UE5_MAIN_STREAM_VERSION);main<UE5_MAIN_REMOVING_TESSELLATION_PARAMETERS {
+        if index==11 || index==12 {return}
+        if index>=13 {index-=2}
+    }
+    return index,true
 }
 
 @(private)

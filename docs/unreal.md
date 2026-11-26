@@ -342,7 +342,11 @@ it names). Everything lives in the library's arena.
   called; parameter collections give their default; reroutes and quality and feature-level
   switches take their default input, and `VirtualTextureFeatureSwitch` the branch without virtual
   textures; material attributes are attribute rows, and `SetMaterialAttributes` changes its own
-  over those of `Inputs[0]`. A `Lerp` alpha of a different width than its ends is its first
+  over those of `Inputs[0]`. The output of `BreakMaterialAttributes` a save names moves where
+  Unreal moves it on load (`DoMaterialAttributeReorder`): saves before `AnisotropicMaterial`
+  (`FRenderingObjectVersion` 41) lack `Anisotropy` and `Tangent`, saves before
+  `RemovingTessellationParameters` (`FUE5MainStreamObjectVersion` 32) have `WorldDisplacement` and
+  `TessellationMultiplier`. A `Lerp` alpha of a different width than its ends is its first
   component, as in Unreal.
 - **Value table** (`Graph`): one node per operation over earlier nodes, of one to four components;
   equal nodes are one and constants are folded when added. The context values are UV, time, world

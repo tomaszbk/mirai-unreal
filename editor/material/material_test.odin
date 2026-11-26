@@ -1251,6 +1251,62 @@ set_material_attributes_keeps_the_attributes_it_does_not_set :: proc(t:^testing.
     testing.expect(t,abs(translated.info.metallic-0.7)<1e-6,"the displacement Break gives")
 }
 
+// The outputs of BreakMaterialAttributes a package names are where Unreal
+// moves them when it loads it: one saved before anisotropic materials
+// (FRenderingObjectVersion 41) has neither Anisotropy nor Tangent, and one
+// saved before UE5 removed tessellation has WorldDisplacement and
+// TessellationMultiplier after WorldPositionOffset. The normal, emission and
+// occlusion of the attributes come out of the outputs that name them, never
+// their opacity mask.
+@(test)
+break_material_attributes_outputs_move_as_unreal_moves_them_when_it_loads :: proc(t:^testing.T) {
+    RENDERING :: [4]u32{0x12f88b9f,0x88754afc,0xa67cd90c,0x383abd29}
+    Case :: struct {name:string,rendering:i32,normal,emissive,occlusion:i32}
+    cases:=[]Case{
+        {"before anisotropy",36,7,4,14},
+        {"with anisotropy and tessellation",41,8,5,16},
+    }
+    for c in cases {
+        b:=material_begin("M_Broken")
+        b.p.versions=slice.clone([]fx.Custom_Version{{RENDERING,c.rendering}},context.temp_allocator)
+        normal:=sample_expression(&b,"Bumps","T_Normal","SAMPLERTYPE_Normal")
+        w:=fx.writer(&b.p)
+        fx.color_put(&w,"Constant",{0.2,0.4,0.6,1})
+        glow:=expression(&b,"Constant3Vector","Glow",&w)
+        w=fx.writer(&b.p)
+        fx.float_put(&w,"R",0.3)
+        mask:=expression(&b,"Constant","Mask",&w)
+        occlusion:=sample_expression(&b,"Cavities","T_Occlusion","SAMPLERTYPE_LinearColor")
+        w=fx.writer(&b.p)
+        fx.input_put(&w,"Normal","ExpressionInput",{expression=normal,mask=RGB})
+        fx.input_put(&w,"EmissiveColor","ExpressionInput",{expression=glow})
+        fx.input_put(&w,"OpacityMask","ExpressionInput",{expression=mask})
+        fx.input_put(&w,"AmbientOcclusion","ExpressionInput",{expression=occlusion,mask={true,false,false,false}})
+        made:=expression(&b,"MakeMaterialAttributes","Made",&w)
+        w=fx.writer(&b.p)
+        fx.input_put(&w,"MaterialAttributes","MaterialAttributesInput",{expression=made})
+        broken:=expression(&b,"BreakMaterialAttributes","Broken",&w)
+        m:=fx.writer(&b.p)
+        fx.input_put(&m,"Normal","VectorMaterialInput",{expression=broken,output=c.normal,mask=RGB})
+        fx.input_put(&m,"EmissiveColor","ColorMaterialInput",{expression=broken,output=c.emissive,mask=RGB})
+        fx.input_put(&m,"AmbientOcclusion","ScalarMaterialInput",{expression=broken,output=c.occlusion})
+        b.p.exports[0].data=fx.finish(&m)
+        lib:Library
+        library_with(&lib,{"/Game/M/M_Broken",fx.package_bytes(&b.p,"/Game/M/M_Broken")})
+        defer library_destroy(&lib)
+        material,_:=object_find(&lib,"/Game/M/M_Broken")
+        translated,error:=translate(&lib,material)
+        if !testing.expectf(t,error.code==.None,"%s: %s",c.name,error.message) {continue}
+        defer translated_destroy(&translated)
+        g:=&translated.graph
+        row,direct:=image_direct(g,translated.images[.Normal],RGB)
+        testing.expectf(t,direct && g.textures[row].name=="T_Normal","%s: the normal is the normal map",c.name)
+        testing.expectf(t,translated.info.emission==[3]f32{0.2,0.4,0.6},"%s: the emission is its color: %v",c.name,translated.info.emission)
+        row,direct=image_direct(g,translated.images[.Occlusion],{true,false,false,false})
+        testing.expectf(t,direct && g.textures[row].name=="T_Occlusion","%s: the occlusion is the red of its map",c.name)
+    }
+}
+
 // A channel mask is the channel of its input its parameter picks, red when
 // it keeps no value.
 @(test)
