@@ -934,7 +934,7 @@ void unreal_specular(inout Mirai_Surface s, float specular) {
     s.specular_factor=min(f0/0.02,1.0);
 }
 float3 unreal_view_vector(Mirai_Surface_Context ctx) {
-    return unreal_vector(normalize(ctx.vertex_normal));
+    return unreal_vector(ctx.view_direction);
 }
 float unreal_two_sided_sign(Mirai_Surface_Context ctx) {
     return dot(ctx.normal,ctx.vertex_normal)>=0.0?1.0:-1.0;

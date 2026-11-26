@@ -383,11 +383,11 @@ it names). Everything lives in the library's arena.
   mechanisms). Foliage reads it apart: [wind](translators.md#foliage-unreal_foliage).
 - **Approximations** (in `notes`): `ActorPositionWS` is the object's pivot; `PerInstanceRandom` is
   0.5; `VertexInterpolator` passes its input, computed per pixel; `TwoSidedSign` is 1 (Mirai flips
-  a back face's frame); `Fresnel` is its reflectance at normal incidence; the view looks down the
-  normal: `CameraVectorWS` and `ReflectionVectorWS` are the normal, `CameraPositionWS` lies along
-  it at the depth of the point (`PixelDepth`) and the view and camera spaces of `Transform` look
-  along the inverse normal, since Mirai reflects by the view and what imitates it sees the surface
-  head-on;
+  a back face's frame); `CameraVectorWS`, `ReflectionVectorWS` and `Fresnel` take the direction
+  toward the eye of the view that draws the point (`view_direction`), as Unreal's; a baked material
+  takes `Fresnel` at normal incidence. `CameraPositionWS` lies along the normal at the depth of the
+  point (`PixelDepth`) and the view and camera spaces of `Transform` look along the inverse normal:
+  a program knows the direction of the eye, not how far it is nor the forward of the view;
   `EyeAdaptationInverse` is 1 and leaves emission relative to exposure (`Relative`); a sample's mip
   level and bias are left to Mirai. Additive blend maps directly to `Alpha_Mode.Additive`.
 - **Legacy is adapted.** View-dependent relief (`BumpOffset` and the `/Engine`

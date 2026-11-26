@@ -2429,8 +2429,9 @@ fortnite_nodes_translate_and_compile_to_slang :: proc(t:^testing.T) {
     defer translated_destroy(&translated)
     testing.expect_value(t,len(translated.untranslated),0)
     testing.expect(t,!translated_is_standard(&translated))
-    testing.expect(t,len(translated.notes)>=2,"Fresnel and ReflectionVectorWS emit honest normal-incidence notes")
+    for n in translated.notes {testing.expectf(t,!strings.contains(n,"normal incidence"),"Fresnel and ReflectionVectorWS see the eye: %s",n)}
     src:=translated.program.source
+    testing.expectf(t,strings.contains(src,"unreal_vector(ctx.view_direction)"),"the view vector is the direction toward the eye:\n%s",src)
     for snippet in ([]string{"unreal_fresnel(","unreal_view_vector(ctx)","unreal_two_sided_sign(ctx)","unreal_per_instance_random(ctx)","origin_lattice(ctx.origin,float3(100.0)","mirai_texture_size(","ctx.particle_radius*100.0"}) {
         testing.expectf(t,strings.contains(src,snippet),"missing %q in generated Slang:\n%s",snippet,src)
     }

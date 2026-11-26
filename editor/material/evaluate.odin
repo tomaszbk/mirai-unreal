@@ -613,9 +613,6 @@ expression_build :: proc(e:^Evaluator,o:Object,output:i32,scope:i32) -> Value {
     }
     switch kind {
     case "Fresnel":
-        if !e.seen_from_eye {
-            note(e,"%s is taken at normal incidence: Mirai surface programs do not see the camera",object_name(o))
-        }
         base:=pin_or(e,o,"BaseReflectFractionIn","BaseReflectFraction",0.04,scope)
         exp:=pin_or(e,o,"ExponentIn","Exponent",5,scope)
         norm,has_norm:=pin(e,o,"Normal",scope)
@@ -623,14 +620,8 @@ expression_build :: proc(e:^Evaluator,o:Object,output:i32,scope:i32) -> Value {
         val,const_ok:=evaluate_constant(g,base)
         return nodes(node_add(g,{op=.Fresnel,width=1,value={const_ok?val.x:0.04,0,0,0},args={convert(g,base,1),convert(g,exp,1),norm}}))
     case "CameraVectorWS":
-        if !e.seen_from_eye {
-            note(e,"%s is taken at normal incidence: Mirai surface programs do not see the camera",object_name(o))
-        }
         return nodes(context_value(g,.Camera_Vector,3))
     case "ReflectionVectorWS":
-        if !e.seen_from_eye {
-            note(e,"%s is taken at normal incidence: Mirai surface programs do not see the camera",object_name(o))
-        }
         norm,has_norm:=pin(e,o,"CustomWorldNormal",scope)
         n:=has_norm?unary(g,.Normalize,convert(g,norm,3)):context_value(g,.Pixel_Normal,3)
         v:=context_value(g,.Camera_Vector,3)
