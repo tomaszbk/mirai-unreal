@@ -45,7 +45,7 @@ import "mirai:store"
 // entity keeps its id: it is the hash of the path of its actor (and its
 // component) in the map, which Unreal keeps while labels change.
 
-LEVEL_VERSION :: 6 // of what the same map gives
+LEVEL_VERSION :: 7 // of what the same map gives
 LEVEL_IMPORTER :: "Unreal maps" // what imports a map, as its package records it and the editor names it
 
 TRANSLATOR_CLASSES :: 4
