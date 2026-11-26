@@ -115,6 +115,14 @@ rotator_property :: proc(b:^Bytes,w:^Writer,property:string,pitch_yaw_roll:[3]f3
     for x in pitch_yaw_roll {if wide {put_f64(b,f64(x))} else {put_f32(b,x)}}
 }
 
+// A Box, its Min and Max (doubles in the packages of UE5) and IsValid.
+box_property :: proc(b:^Bytes,w:^Writer,property:string,low,high:[3]f64) {
+    wide:=w.desc.ue5>=1004
+    tag(b,w,property,"StructProperty",wide?49:25,{struct_name="Box"})
+    for corner in ([2][3]f64{low,high}) {for x in corner {if wide {put_f64(b,x)} else {put_f32(b,f32(x))}}}
+    put_u8(b,1)
+}
+
 // A Color, its bytes B, G, R and A.
 color_property :: proc(b:^Bytes,w:^Writer,property:string,rgba:[4]u8) {
     tag(b,w,property,"StructProperty",4,{struct_name="Color"})

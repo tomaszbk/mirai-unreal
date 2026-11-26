@@ -14,8 +14,9 @@ import fog "plugins:fog/runtime"
 // (SecondFogData) another one added to it over where the actor is raised by
 // its offset. Unreal's fills the world; a fog of Mirai fills a box, that of
 // what the level shows, with its base, where it has its density, at the
-// height of the actor: over it both thin alike, and under it Unreal's grows
-// without end and Mirai's holds.
+// bottom of its landscape or, without one under the actor, at the height of
+// the actor: over it both thin alike, and under it Unreal's grows without
+// end and Mirai's holds.
 // Unreal's density and height falloff are FogDensity/1000 per centimetre in
 // powers of two. Where it is thick, Unreal's fog shows its
 // FogInscatteringLuminance whatever lights it, and under a SkyAtmosphere the
@@ -46,6 +47,28 @@ fog_unreal_default :: proc() -> (f:Fog_Unreal) {
 // FogDensity or FogHeightFalloff of Unreal as its height fog takes them, per
 // metre in powers of e.
 fog_rate :: proc(unreal_value:f64) -> f64 {return unreal_value/10*math.LN2}
+
+// The bottom of the landscape of a level in Mirai's space, the lowest ground
+// a view stands on; +inf without one.
+ground_bottom :: proc(d:^level.Document) -> f64 {
+    bottom:=math.INF_F64
+    meshes:=make(map[string]level.Mesh_Box,context.temp_allocator)
+    for component,k in d.components {
+        if component.class.name!="LandscapeComponent" {continue}
+        if b,ok:=level.component_bounds(d,k,&meshes);ok {bottom=min(bottom,f64(b.min.y))}
+    }
+    return bottom
+}
+
+// The base of a fog of Mirai for a height fog of Unreal at a height: the
+// bottom of the landscape when it is lower, else that height. Mirai's fog
+// holds its density under its base where Unreal's grows on, so a base on the
+// ground gives Unreal's fog wherever a view stands.
+fog_base :: proc(height,ground:f64) -> f64 {return min(height,ground)}
+
+// How much thicker than at a height a fog that thins by falloff per metre in
+// powers of e is at its base, lower.
+fog_growth :: proc(falloff:f32,height,base:f64) -> f64 {return math.exp(f64(falloff)*(height-base))}
 
 // FogDensity as Unreal's volumetric fog converts it to extinction per metre:
 // FogDensity / 1000 per cm * 100 cm/m * 0.5 (MatchHeightFogFactor) * ExtinctionScale.
@@ -118,6 +141,7 @@ fogs_translate :: proc(c:^unreal_scene.Context,actors:[]int) -> int {
         sky=unreal_scene.fog_sky(c)
     }
     size:=mm.aabb_size(box)
+    ground:=ground_bottom(d)
     for a in actors {
         root:=d.actors[a].root
         if root<0 {continue}
@@ -182,8 +206,10 @@ fogs_translate :: proc(c:^unreal_scene.Context,actors:[]int) -> int {
         }
         volume.falloff=f32(fog_rate(falloff))
         volume.zone.blend=0
-        height:=world.position.y
-        volume.base=height-box.min.y
+        height:=f64(world.position.y)
+        base:=fog_base(height,ground)
+        volume.density*=f32(fog_growth(volume.falloff,height,base))
+        volume.base=f32(base)-box.min.y
         place:=evolume.box(mm.aabb_half(box))
         key:=unreal_scene.actor_key(c,a)
         e,made:=unreal_scene.entity_make(c,0,key,label,{position=mm.aabb_center(box),rotation=1,scale=1})
@@ -195,15 +221,18 @@ fogs_translate :: proc(c:^unreal_scene.Context,actors:[]int) -> int {
             added:=volume
             added.density=f32(volumetric_rate(second_density,extinction_scale) if volumetric else fog_rate(second_density))
             if volumetric {added.glow={}}
-            added.base=volume.base+f32(offset/100)
             added.falloff=f32(fog_rate(second_falloff))
+            raised:=height+offset/100
+            added_base:=fog_base(raised,ground)
+            added.density*=f32(fog_growth(added.falloff,raised,added_base))
+            added.base=f32(added_base)-box.min.y
             // Added over the first, which it comes after.
             added.zone.mode,added.zone.priority=.Add,1
             child,child_made:=unreal_scene.entity_make(c,e,fmt.tprintf("%s|second fog",key),fmt.tprintf("%s second fog",label),{rotation=1,scale=1})
             if !child_made || !unreal_scene.component_set(c,child,"Fog_Volume",&added) || !unreal_scene.component_set(c,child,"Volume",&place) {return translated}
         }
         unreal_scene.warn(c,"%s: Unreal's height fog fills the world; Mirai's fills the box of what the level shows, %.3g by %.3g by %.3g m, and past it the haze is the air of the Sky",label,size.x,size.y,size.z)
-        if volume.base>0 {unreal_scene.warn(c,"%s: under the height of its actor Unreal's fog grows thicker without end, %.3g times at the bottom of the level, %.3g m lower; Mirai's holds its density there",label,math.exp(f64(volume.falloff*volume.base)),volume.base)}
+        if volume.base>0 {unreal_scene.warn(c,"%s: under %s Unreal's fog grows thicker without end, %.3g times at the bottom of the level, %.3g m lower; Mirai's holds its density there",label,base<height?"the bottom of the landscape":"the height of its actor",math.exp(f64(volume.falloff*volume.base)),volume.base)}
         if volumetric {
             distance,_:=level.real_of(d,ref,"VolumetricFogDistance",6000)
             vstart,_:=level.real_of(d,ref,"VolumetricFogStartDistance",0)

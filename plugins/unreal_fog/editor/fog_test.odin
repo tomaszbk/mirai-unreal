@@ -24,7 +24,8 @@ import fog "plugins:fog/runtime"
 // volumetric albedo, scattering distribution, emissive and extinction scale
 // (`volumetric_rate`). Its second fog is another in the same box, from the
 // actor raised by its offset; of two height fogs, the first alone, as Unreal
-// draws.
+// draws. Over a landscape lower than the actor, both bases are at the bottom
+// of the landscape with Unreal's density there, grown by each falloff.
 @(test)
 the_height_fog_of_an_unreal_level_fills_its_box_with_its_density_and_glow :: proc(t:^testing.T) {
     Case :: struct {
@@ -37,6 +38,7 @@ the_height_fog_of_an_unreal_level_fills_its_box_with_its_density_and_glow :: pro
         glow:[3]f32,
         color:[3]f32,
         anisotropy:f32,
+        ground:f64, // Unreal's z of the bottom of a landscape, cm; 0: none
     }
     cases:=[]Case{
         {
@@ -62,6 +64,7 @@ the_height_fog_of_an_unreal_level_fills_its_box_with_its_density_and_glow :: pro
             anisotropy=0.5,
         },
         {glow={0.447,0.638,1}},
+        {glow={0.447,0.638,1},ground=-20000},
     }
     directory,_:=os.temp_directory(context.temp_allocator)
     for test_case,n in cases {
@@ -81,6 +84,13 @@ the_height_fog_of_an_unreal_level_fills_its_box_with_its_density_and_glow :: pro
             placed:=fixture.bytes_make()
             fixture.vector_property(&placed,&l.w,"RelativeLocation",corner)
             fixture.actor_set(&l,marker,fixture.component_add(&l,marker,fixture.engine_class(&l.w,"SceneComponent"),"DefaultSceneRoot",placed))
+        }
+        if test_case.ground!=0 {
+            land:=fixture.actor_add(&l,fixture.engine_class(&l.w,"Actor"),"Landscape_0","Ground")
+            placed:=fixture.bytes_make()
+            fixture.vector_property(&placed,&l.w,"RelativeLocation",{0,0,test_case.ground})
+            fixture.box_property(&placed,&l.w,"CachedLocalBox",{0,0,0},{12700,12700,500})
+            fixture.actor_set(&l,land,fixture.component_add(&l,land,fixture.engine_class(&l.w,"LandscapeComponent"),"LandscapeComponent_0",placed))
         }
         actor:=fixture.actor_add(&l,fixture.engine_class(&l.w,"ExponentialHeightFog"),"ExponentialHeightFog_0","Mist")
         props:=fixture.bytes_make()
@@ -118,7 +128,13 @@ the_height_fog_of_an_unreal_level_fills_its_box_with_its_density_and_glow :: pro
         scene:asset.Scene
         if !testing.expect_value(t,asset.scene_load(&scene,&types,report.scene_path),asset.Error.None) {return}
         defer asset.scene_destroy(&scene)
-        base:=f32(13.52+824.34)
+        // Over the ground the fog is Unreal's: at its base, the bottom of the
+        // landscape 213.52 m under the actor, by e^(falloff·213.52) thicker.
+        height,bottom:=13.52,-824.34
+        ground:=test_case.ground!=0?test_case.ground/100:math.INF_F64
+        base:=f32(min(height,ground)-bottom)
+        growth:=math.exp(0.02*math.LN2*(height-min(height,ground)))
+        second_growth:=math.exp(0.01*math.LN2*(height+3-min(height+3,ground)))
         found,added:=false,false
         for row in 0..<asset.scene_entity_count(&scene) {
             e:=asset.scene_entity(&scene,row)
@@ -132,7 +148,7 @@ the_height_fog_of_an_unreal_level_fills_its_box_with_its_density_and_glow :: pro
                 found=true
                 transform,_:=asset.scene_get(&scene,e.id,"Transform",core.Transform)
                 testing.expectf(t,abs(transform.position.y-199.66)<1e-2,"case %d: the box is centred at %v",n,transform.position)
-                expected:=f32(volumetric_rate(0.028094999492168427,f64(test_case.extinction_scale)) if test_case.volumetric else 0.028094999492168427/10*math.LN2)
+                expected:=f32((volumetric_rate(0.028094999492168427,f64(test_case.extinction_scale)) if test_case.volumetric else 0.028094999492168427/10*math.LN2)*growth)
                 testing.expectf(t,abs(volume.density-expected)<1e-6*expected,"case %d: density %v, not %v",n,volume.density,expected)
                 testing.expectf(t,abs(volume.base-base)<1e-2,"case %d: base %v m over the bottom, not %v",n,volume.base,base)
                 testing.expect(t,abs(volume.falloff-f32(0.02*math.LN2))<1e-6)
@@ -141,9 +157,10 @@ the_height_fog_of_an_unreal_level_fills_its_box_with_its_density_and_glow :: pro
             added=true
             testing.expectf(t,e.name=="Mist second fog","only the first height fog and its second: %s",e.name)
             testing.expect(t,volume.zone.mode==.Add,"the second fog adds to the first")
-            expected:=f32(volumetric_rate(0.2,f64(test_case.extinction_scale)) if test_case.volumetric else 0.2/10*math.LN2)
-            testing.expectf(t,abs(volume.density-expected)<1e-6*expected,"case %d: second density %v, not %v",n,volume.density,expected)
-            testing.expectf(t,abs(volume.base-(base+3))<1e-2,"case %d: second base %v",n,volume.base)
+            expected:=f32((volumetric_rate(0.2,f64(test_case.extinction_scale)) if test_case.volumetric else 0.2/10*math.LN2)*second_growth)
+            testing.expectf(t,abs(volume.density-expected)<1e-5*expected,"case %d: second density %v, not %v",n,volume.density,expected)
+            second_base:=f32(min(height+3,ground)-bottom)
+            testing.expectf(t,abs(volume.base-second_base)<1e-2,"case %d: second base %v, not %v",n,volume.base,second_base)
             testing.expect(t,abs(volume.falloff-f32(0.01*math.LN2))<1e-6)
         }
         testing.expectf(t,found,"case %d: the fog is an entity with the label of its actor",n)

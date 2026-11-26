@@ -165,9 +165,11 @@ warning that names `shapes`, never drawn straight.
 
 `ExponentialHeightFog` is a fog in the box of what the level shows (the bounds of its actors),
 since a Mirai fog fills a bounded `Volume` and the haze past it is the air of the `Sky`. Its
-`base` is the actor's height, where it has Unreal's density: over it it thins by its falloff,
-under it it holds (Unreal's grows without end, a warning). Its `SecondFogData` is another one in
-the same box with its base raised by the offset. Unreal draws only
+`base` is the bottom of the level's landscape when it lies under the actor, else the actor's
+height, with Unreal's density there: over it it thins by its falloff, under it it holds
+(Unreal's grows without end, a warning), so a view on the ground sees Unreal's density. Its
+`SecondFogData` is another one in the same box from the actor raised by the offset, its base
+taken the same way. Unreal draws only
 the first of a scene, and the others are a warning.
 
 - When `bEnableVolumetricFog` is set, the fog translates directly to Mirai's volumetric medium:
