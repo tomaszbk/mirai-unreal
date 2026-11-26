@@ -35,12 +35,13 @@ Landscape_Grass :: struct {
 
 // What a foliage rule takes of an input: the slopes of the ground it grows
 // on and the weight its layers need there, past which it is as dense as they
-// weigh; the pair closest to the density the input gives, at every weight of
-// its layers and every slope, a texture it reads taken at each of its values
-// alike.
+// weigh or whole; the rule closest to the density the input gives, at every
+// weight of its layers and every slope, a texture it reads taken at each of
+// its values alike.
 Grass_Fit :: struct {
     slope:[2]f32, // radians from horizontal: lowest and highest
     weight:f32,   // of its layers, at least
+    whole:bool,   // past weight it grows at all of its density; false: as dense as they weigh
     error:f32,    // the mean difference of the two densities, as a share of the input's mean density
     ok:bool,      // false: the input reads what a rule does not see (time, the camera, noise), or never grows
 }
@@ -162,31 +163,35 @@ grass_fit :: proc(g:^Graph,root:u32) -> (fit:Grass_Fit) {
         }
     }
     if !(total>0) {return}
-    // For each least weight, the slopes where the rule is closer than no
-    // grass: the run of most gain.
+    // For each least weight, as dense as the layers weigh past it and then
+    // whole, the slopes where the rule is closer than no grass: the run of
+    // most gain.
     gains:[FIT_DEGREES+1]f32
     best:=max(f32)
-    for step in 0..=FIT_WEIGHTS {
-        least:=f32(step)/FIT_WEIGHTS
-        for &gain,degree in gains {
-            gain=0
-            for k in 0..<FIT_WEIGHTS {
-                weight:=(f32(k)+0.5)/FIT_WEIGHTS
-                d:=density[degree*FIT_WEIGHTS+k]
-                gain+=d-abs(d-(weight>=least?weight:0))
+    for whole in ([2]bool{false,true}) {
+        for step in 0..=FIT_WEIGHTS {
+            least:=f32(step)/FIT_WEIGHTS
+            for &gain,degree in gains {
+                gain=0
+                for k in 0..<FIT_WEIGHTS {
+                    weight:=(f32(k)+0.5)/FIT_WEIGHTS
+                    d:=density[degree*FIT_WEIGHTS+k]
+                    rule:=weight>=least?(whole?1:weight):0
+                    gain+=d-abs(d-rule)
+                }
             }
-        }
-        run,start:=f32(0),0
-        most,low,high:=-max(f32),0,0
-        for gain,degree in gains {
-            if run<=0 {run,start=0,degree}
-            run+=gain
-            if run>most {most,low,high=run,start,degree}
-        }
-        if total-most<best-1e-6 {
-            best=total-most
-            fit.weight=least
-            fit.slope={low==0?0:(f32(low)-0.5)*math.PI/180,high==FIT_DEGREES?math.PI/2:(f32(high)+0.5)*math.PI/180}
+            run,start:=f32(0),0
+            most,low,high:=-max(f32),0,0
+            for gain,degree in gains {
+                if run<=0 {run,start=0,degree}
+                run+=gain
+                if run>most {most,low,high=run,start,degree}
+            }
+            if total-most<best-1e-6 {
+                best=total-most
+                fit.weight,fit.whole=least,whole
+                fit.slope={low==0?0:(f32(low)-0.5)*math.PI/180,high==FIT_DEGREES?math.PI/2:(f32(high)+0.5)*math.PI/180}
+            }
         }
     }
     fit.error=max(best,0)/total

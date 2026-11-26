@@ -127,8 +127,9 @@ source with `Pcg_Graph`, `Volume` and `Foliage`.
   (`Micro` tier on the GPU when `casts_shadow` is false, `Meso` tier when true), its `ground_rule`
   on the terrain layers (by material) whose paint layers its input reads, at most
   `GROUND_RULE_LAYERS` of most coverage, on the slopes and from the least weight the input fits, as
-  dense as they weigh, its height Unreal's Z over the mean scale across (a layer sizes its height
-  times the scale across; Unreal draws Z apart from X). A fit more than `FIT_NOTED` off is a
+  dense as they weigh or `whole` as it fits, its height Unreal's Z over the mean scale across (a
+  layer sizes its height times the scale across; Unreal draws Z apart from X). A fit more than
+  `FIT_NOTED` off is a
   warning with its slopes, weight and error; an input that reads what a rule does not see (time,
   the camera, noise) grows as densely as its layers alone. Equal varieties across landscapes of
   one material are one layer, bounded by a box `Volume` over the growing quads on a `Grass` entity

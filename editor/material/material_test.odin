@@ -2274,7 +2274,8 @@ a_grass_output_gives_each_grass_type_its_layers_rule_and_varieties :: proc(t:^te
     degrees:=stones.fit.slope*180/math.PI
     testing.expect(t,len(stones.layers)==1 && stones.layers[0]=="Rock")
     testing.expectf(t,stones.fit.ok && degrees[0]==0 && degrees[1]>42 && degrees[1]<46 && stones.fit.weight==0 && stones.fit.error<0.05,"Rock grows up to the slope of its mask: %v",stones.fit)
-    testing.expectf(t,steep.fit.ok && steep.fit.slope=={0,math.PI/2} && steep.fit.weight>=0.4 && steep.fit.weight<=0.55,"Tall grows past the middle of its contrast: %v",steep.fit)
+    testing.expectf(t,meadow.fit.whole==false && stones.fit.whole==false,"Meadow and Rock grow as their layers weigh: %v %v",meadow.fit,stones.fit)
+    testing.expectf(t,steep.fit.ok && steep.fit.slope=={0,math.PI/2} && steep.fit.whole && steep.fit.weight>=0.45 && steep.fit.weight<=0.55 && steep.fit.error<0.05,"Tall grows whole past the middle of its contrast: %v",steep.fit)
     if !testing.expect_value(t,len(meadow.varieties),2) {return}
     v:=meadow.varieties[0]
     testing.expect_value(t,v.mesh,"/Game/G/SM_Blades.SM_Blades")

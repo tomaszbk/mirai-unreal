@@ -21,8 +21,8 @@ import pcg "plugins:pcg/runtime"
 // the map: each variety of each grass type their materials name is a Scatter
 // layer (Micro on the GPU when it casts no shadows, Meso on the CPU when it
 // does), its ground rule on the layers of the terrain whose weight its input
-// reads (by their materials), on the slopes and from the least weight of the
-// rule closest to the input (material.Grass_Fit), bounded by a Volume over
+// reads (by their materials), on the slopes, from the least weight and as
+// dense or whole as the rule closest to the input (material.Grass_Fit), bounded by a Volume over
 // the quads where those layers are painted.
 
 // What a variety shows.
@@ -92,6 +92,7 @@ grass_add :: proc(s:^pcg.Pcg_Source,landscapes:[]Grass_Landscape,origin:[3]f32) 
                     hi:=clamp(max(g.fit.slope[1],lo),lo,math.PI/2)
                     params.ground_rule.slope={lo,hi}
                     params.ground_rule.weight=max(params.ground_rule.weight,clamp(g.fit.weight,0,1))
+                    params.ground_rule.whole=g.fit.whole
                 }
                 params.ground_rule.enabled=len(candidates)>0 || params.ground_rule.slope!=pcg.PCG_LAYER_DEFAULT.ground_rule.slope
                 kept:=0
@@ -219,8 +220,8 @@ grass_translate :: proc(c:^unreal_scene.Context,origin:[3]f32,winds:^Winds) -> (
         by_material[strings.clone(path,context.temp_allocator)]=grass
         for g in grass {
             if len(g.varieties)>0 && g.fit.ok && g.fit.error>FIT_NOTED {
-                unreal_scene.warn(c,"%s: its grass %s grows on slopes of %.0f to %.0f degrees where its layers weigh %.2f or more, as dense as they weigh: %.0f%% off the density its material gives",
-                    path,g.name,g.fit.slope[0]*180/math.PI,g.fit.slope[1]*180/math.PI,g.fit.weight,g.fit.error*100)
+                unreal_scene.warn(c,"%s: its grass %s grows on slopes of %.0f to %.0f degrees where its layers weigh %.2f or more, %s: %.0f%% off the density its material gives",
+                    path,g.name,g.fit.slope[0]*180/math.PI,g.fit.slope[1]*180/math.PI,g.fit.weight,g.fit.whole?"whole":"as dense as they weigh",g.fit.error*100)
             }
             if len(g.varieties)>0 {some=true;continue}
             unreal_scene.warn(c,"%s: its grass %s names the grass type %s, which could not be read or has no varieties; it is left out",path,g.name,g.type)
