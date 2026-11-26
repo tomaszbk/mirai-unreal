@@ -45,7 +45,9 @@ landscape_grass_is_a_pcg_layer_on_its_terrain_layer_with_tight_bounds :: proc(t:
     testing.expect_value(t,g.asset,base.Asset_Id{7,7})
     testing.expect_value(t,g.density,f32(1.5))
     testing.expect(t,g.ground_rule.enabled && g.ground_rule.layers=={0={1,1}} && g.ground_rule.weight==0.3 && g.ground_rule.slope=={0,1})
-    testing.expect(t,g.scale=={0.8,1.2} && abs(g.height[0]-0.8/1.2)<1e-6 && abs(g.height[1]-1.3/0.8)<1e-6)
+    // Unreal's Z of 0.8 to 1.3 over the mean across, 1: the mean height of the layer is Unreal's 1.05.
+    testing.expect(t,g.scale=={0.8,1.2} && abs(g.height[0]-0.8)<1e-6 && abs(g.height[1]-1.3)<1e-6)
+    testing.expect(t,abs((g.scale[0]+g.scale[1])*0.5*(g.height[0]+g.height[1])*0.5-1.05)<1e-5)
     testing.expect(t,g.yaw>0 && g.align==1 && g.cull_distance==100 && g.fade_distance==100 && g.filler && !g.collides)
     micro:=s.layers[1]
     testing.expect_value(t,micro.tier,pcg.Pcg_Tier.Micro)

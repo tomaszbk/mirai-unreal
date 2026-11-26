@@ -499,7 +499,8 @@ it names). Everything lives in the library's arena.
   slopes and least weight of its layers past which it is as dense as they weigh, chosen against the
   input evaluated at every weight and slope, a texture it reads at each of its values alike, with
   the mean error), and the `GrassVarieties` of its type with a variety's defaults (densities per
-  square metre, distances in metres; the `Default` of a per-platform value).
+  square metre, distances in metres; the `Default` of a per-platform value, which Unreal reads
+  unless `UseGrassVarityPerQualityLevels` is on, off by default).
 
 ### Writing (`material/write`)
 

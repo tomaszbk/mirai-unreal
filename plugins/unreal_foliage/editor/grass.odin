@@ -146,9 +146,13 @@ grass_layer_params :: proc(v:material.Grass_Variety,mesh:base.Asset_Id) -> (p:pc
     p.radius=0
     across:=v.scale[0]
     height:=[2]f32{1,1}
+    // Unreal draws Z apart from X; a layer draws its height times the scale
+    // across, so Z over the mean across gives Unreal's mean height and range
+    // about it, where Z over the extremes across made it taller and wider.
     if v.scaling!=.Uniform {
         z:=v.scale[2]
-        height={max(z[0],1e-3)/max(across[1],1e-3),max(z[1],1e-3)/max(across[0],1e-3)}
+        mean:=max((across[0]+across[1])*0.5,1e-3)
+        height={max(z[0],1e-3)/mean,max(z[1],1e-3)/mean}
     }
     p.scale={clamp(across[0],1e-3,1000),clamp(max(across[1],across[0]),1e-3,1000)}
     p.height={clamp(height[0],1e-3,1000),clamp(max(height[1],height[0]),1e-3,1000)}
