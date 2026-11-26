@@ -615,7 +615,8 @@ Mirai space.
   placed on and its height over that point (`ZOffset` by its scale, along its up). Deleted ones
   are not output.
 - **Type classes** (`Foliage_Kind`, each one's `FoliageImplType`). `Static_Mesh` names the
-  component that draws it. `Actor` (`FoliageType_Actor`) placed an actor of its class on each
+  component that draws it (`Foliage_Type.component`), which holds the materials its slots
+  override. `Actor` (`FoliageType_Actor`) placed an actor of its class on each
   instance, which the level stores among its actors: `Instance.actor` names it (-1 if absent, and
   Unreal's editor places it again). `ISM_Actor` (the same type with `bStaticMeshOnly`) draws the
   static meshes of its class with instanced components of the `InstancedFoliageActor`, one per mesh

@@ -33,6 +33,7 @@ Foliage_Type :: struct {
     path:string,          // its object path
     kind:Foliage_Kind,
     mesh:string,          // object path of its static mesh, "" without one
+    component:int,        // of a Static_Mesh type, the instanced component of the level that draws it; -1 for none
     actor_class:string,   // object path of the class an Actor or ISM_Actor type places
     density:f32,          // instances per square metre
     scale:[3][2]f32,      // along Unreal's X, Y and Z (Mirai's across, across and up): lowest and highest
@@ -315,6 +316,10 @@ actor_read :: proc(d:^level.Document,actor_index:int,bases:^map[unreal.Guid]int,
     for rt,type_index in raw_types {
         t:=&f.types[type_index]
         t.kind=rt.kind
+        t.component=-1
+        if rt.kind==.Static_Mesh && rt.component>0 {
+            if k,found:=d.by_ref[{ref.pkg,rt.component}];found {t.component=k}
+        }
         error=type_read(d,ref,rt.type,t,allocator)
         if error.code!=.None {return}
         if rt.kind!=.Static_Mesh {

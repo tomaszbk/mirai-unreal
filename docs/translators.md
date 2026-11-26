@@ -83,8 +83,9 @@ components of each scene. `foliage.odin` places artist-placed foliage instances 
 source with `Pcg_Graph`, `Volume` and `Foliage`.
 
 - **InstancedFoliageActor** (`foliage_collect`): each valid instance of a static mesh type becomes a
-  child entity under `Foliage` with exact 3D `Transform`, `Mesh_Renderer`, `Foliage_Sway` when its
-  materials sway in the wind, and a box `Collider` of the mesh bounds when colliding. An actor type
+  child entity under `Foliage` with exact 3D `Transform`, `Mesh_Renderer` with the slot material
+  overrides of the component that draws the type, `Foliage_Sway` when those materials sway in the
+  wind, and a box `Collider` of the mesh bounds when colliding. An actor type
   is not collected: its actors are level actors, which the scene translates like the others (an
   instance without its actor is a warning). An ISM actors type's drawing components
   (`Foliage.components`) are collected like the instanced components below.

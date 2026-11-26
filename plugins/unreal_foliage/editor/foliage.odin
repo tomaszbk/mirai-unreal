@@ -27,6 +27,7 @@ import physics "plugins:physics/runtime"
 
 Foliage_Options :: struct {
     meshes:[]base.Asset_Id, // the .mesh of each foliage type, in its order; zero for none
+    materials:[][render.MATERIAL_SLOTS]base.Asset_Id, // those the slots of each foliage type override, in its order; none: the mesh's
     winds:[]Mesh_Wind,      // the wind and flutter of each foliage type (mesh_wind), in its order; none: still
 }
 
@@ -68,11 +69,13 @@ foliage_collect :: proc(out:^Foliage_Result,f:^ufoliage.Foliage,options:Foliage_
         if !scale_valid(placed.scale) {out.dropped+=1;continue}
         mesh:=instance.type<len(options.meshes)?options.meshes[instance.type]:base.Asset_Id{}
         sway:=instance.type<len(options.winds)?options.winds[instance.type]:Mesh_Wind{}
+        materials:=instance.type<len(options.materials)?options.materials[instance.type]:[render.MATERIAL_SLOTS]base.Asset_Id{}
         box_center,box_half:=ut.bounds[0],ut.bounds[1]
         collides:=ut.collides && ut.has_bounds && box_half!={}
         append(&out.placed,Placed_Instance{
             name=unreal.asset_name(ut.name),
             mesh=mesh,
+            materials=materials,
             transform=placed,
             wind=sway.wind,
             flutter=sway.flutter,
@@ -163,6 +166,7 @@ foliages_translate :: proc(c:^unreal_scene.Context,actors:[]int) -> int {
     result:=Foliage_Result{placed=make([dynamic]Placed_Instance,context.temp_allocator)}
     winds:=winds_kept(c)
     translated:=0
+    held:=0 // foliage types that name a material the level keeps inside an actor that could not be written
     if len(actors)>0 {
         read_zone:=unreal_scene.zone_begin(c,"foliage.read")
         list,error:=ufoliage.foliage_read(c.d,context.temp_allocator,actors)
@@ -174,23 +178,32 @@ foliages_translate :: proc(c:^unreal_scene.Context,actors:[]int) -> int {
             for &f in list {
                 if !slice.contains(actors,f.actor) {continue}
                 meshes:=make([]base.Asset_Id,len(f.types),context.temp_allocator)
+                materials:=make([][render.MATERIAL_SLOTS]base.Asset_Id,len(f.types),context.temp_allocator)
+                overrides:=make([][]string,len(f.types),context.temp_allocator)
                 meshes_zone:=unreal_scene.zone_begin(c,"foliage.meshes")
                 for t,i in f.types {
                     if t.mesh=="" {continue}
                     if m,ok:=unreal_scene.mesh_import(c,t.mesh);ok {meshes[i]=m.id}
+                    // The component that draws a type holds the materials its slots override.
+                    if t.kind!=.Static_Mesh || t.component<0 {continue}
+                    if shown,missing,ok:=instanced_renderer(c,f.actor,t.component);ok {
+                        materials[i]=shown.materials
+                        if missing {held+=1}
+                    }
+                    overrides[i]=level.paths_of(c.d,c.d.components[t.component].ref,"OverrideMaterials")
                 }
                 unreal_scene.zone_end(meshes_zone)
                 wind_zone:=unreal_scene.zone_begin(c,"foliage.wind")
                 type_winds:=make([]Mesh_Wind,len(f.types),context.temp_allocator)
                 for t,i in f.types {
                     if t.kind!=.Static_Mesh {continue}
-                    sway:=mesh_wind(c,winds,unreal.asset_name(t.name),t.mesh,nil)
+                    sway:=mesh_wind(c,winds,unreal.asset_name(t.name),t.mesh,overrides[i])
                     type_winds[i]=sway
                     winds_count(winds,sway,t.instance_count)
                 }
                 unreal_scene.zone_end(wind_zone)
                 add_zone:=unreal_scene.zone_begin(c,"foliage.add")
-                foliage_collect(&result,&f,{meshes=meshes,winds=type_winds},origin)
+                foliage_collect(&result,&f,{meshes=meshes,materials=materials,winds=type_winds},origin)
                 unreal_scene.zone_end(add_zone)
                 // Its types of ISM actors show as the instanced components that draw them.
                 for k in f.components {append(&c.instanced,unreal_scene.Instanced{f.actor,k})}
@@ -211,6 +224,7 @@ foliages_translate :: proc(c:^unreal_scene.Context,actors:[]int) -> int {
         grass_translate(c,origin,winds)
         unreal_scene.zone_end(grass_zone)
     }
+    unreal_scene.tally(c,"foliage types name a material the level keeps inside an actor that could not be written: their foliage shows the material of the mesh",held)
     unreal_scene.tally(c,"instances of foliage with a zero, negative or too large scale are left out",result.dropped)
     unreal_scene.tally(c,"instances of foliage of actors have no actor in the level, which the editor of Unreal places again, and are left out",result.unplaced)
     wind_write(c,winds)
@@ -239,6 +253,20 @@ foliages_translate :: proc(c:^unreal_scene.Context,actors:[]int) -> int {
     return translated
 }
 
+// What the instanced component k of actor a draws (mesh_renderer): its mesh
+// and the materials its slots override, a material the level keeps inside an
+// actor written now. missing: one of those could not be written, and its slot
+// shows the material of the mesh.
+@(private)
+instanced_renderer :: proc(c:^unreal_scene.Context,a,k:int) -> (shown:render.Mesh_Renderer,missing,ok:bool) {
+    clear(&c.held)
+    shown=unreal_scene.mesh_renderer(c,a,k,false) or_return
+    for h in c.held {
+        if id,found:=unreal_scene.instanced_material(c,h.path,nil);found {shown.materials[h.row]=id} else {missing=true}
+    }
+    return shown,missing,true
+}
+
 // The batches of the instanced components of the scene (c.instanced): each
 // its mesh and the materials its slots override, its shadows and the box of
 // its mesh when it collides; its instances where they are in the world. A
@@ -255,15 +283,10 @@ instanced_batches :: proc(c:^unreal_scene.Context,winds:^Winds) -> []Instanced_B
     for item in c.instanced {
         a,k:=item.actor,item.component
         ref:=d.components[k].ref
-        clear(&c.held)
         renderer_zone:=unreal_scene.zone_begin(c,"foliage.renderer")
-        shown,ok:=unreal_scene.mesh_renderer(c,a,k,false)
+        shown,missing,ok:=instanced_renderer(c,a,k)
         unreal_scene.zone_end(renderer_zone)
         if !ok {unread+=1;continue}
-        missing:=false
-        for h in c.held {
-            if id,found:=unreal_scene.instanced_material(c,h.path,nil);found {shown.materials[h.row]=id} else {missing=true}
-        }
         if missing {held+=1}
         instances_zone:=unreal_scene.zone_begin(c,"foliage.instances")
         world,world_error:=level.component_world(d,k)

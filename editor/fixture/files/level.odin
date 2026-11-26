@@ -17,6 +17,7 @@ Level_Actor :: struct {
     label:string,
     root:i32,
     properties:Bytes, // besides RootComponent and ActorLabel
+    native:Bytes,     // its native payload after the tagged properties
 }
 
 level_begin :: proc(package_name:string,allocator:=context.temp_allocator) -> (l:Level_Writer) {
@@ -62,6 +63,12 @@ actor_set :: proc(l:^Level_Writer,actor,root:i32,properties:Bytes={}) {
     }
 }
 
+// The native payload an actor saves after its tagged properties, such as the
+// foliage of an InstancedFoliageActor.
+actor_native :: proc(l:^Level_Writer,actor:i32,payload:Bytes) {
+    for &a in l.actors {if a.export==actor {a.native=payload}}
+}
+
 // A component of an actor with its tagged properties, ended here.
 component_add :: proc(l:^Level_Writer,actor,class:i32,name:string,properties:Bytes) -> i32 {
     b:=properties
@@ -79,6 +86,7 @@ level_bytes :: proc(l:^Level_Writer) -> []u8 {
         put_bytes(&b,a.properties.data[:])
         none(&b,&l.w)
         put_u32(&b,0)
+        put_bytes(&b,a.native.data[:])
         l.w.exports[a.export-1].data=b.data[:]
     }
     b:=bytes_make(l.w.allocator)
