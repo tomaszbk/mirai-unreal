@@ -131,7 +131,6 @@ Evaluator :: struct {
     reads:[]Texture_Read,   // of the options
     writers:[]Virtual_Texture_Writer, // of the options
     material:string,        // the object path of the material translated
-    prefix:string,          // before the names of the parameters of the material that writes a virtual texture read
     writing:bool,           // evaluating what a material writes to a virtual texture
     uv_sets:Unreal_UV_Sets,      // the Unreal uv sets read, in the uv sets of the mesh
     uv_sets_past:Unreal_UV_Sets, // those read past the UV_SETS of the mesh: not translated
@@ -214,9 +213,8 @@ scope_layer :: proc(e:^Evaluator,scope:i32) -> Layer_Ref {return scope>=0?e.scop
 @(private)
 parameter_name :: proc(e:^Evaluator,name:string,scope:i32) -> string {
     layer:=scope_layer(e,scope)
-    if layer.association==.Global && e.prefix=="" {return name}
-    if layer.association==.Global {return fmt.aprintf("%s%s",e.prefix,name,allocator=e.g.parameters.allocator)}
-    return fmt.aprintf("%s%s%d.%s",e.prefix,layer.association==.Layer?"Layer":"Blend",layer.index,name,allocator=e.g.parameters.allocator)
+    if layer.association==.Global {return name}
+    return fmt.aprintf("%s%d.%s",layer.association==.Layer?"Layer":"Blend",layer.index,name,allocator=e.g.parameters.allocator)
 }
 
 // The value an input of o computes; NO_VALUE when it is not connected.

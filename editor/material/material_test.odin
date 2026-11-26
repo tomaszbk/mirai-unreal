@@ -1464,11 +1464,11 @@ a_landscape_material_reads_back_what_it_writes :: proc(t:^testing.T) {
     testing.expect(t,abs(translated.info.roughness-0.8)<1e-6,"the roughness it shows")
 }
 
-// A mesh that samples the virtual texture a landscape writes shows what the
-// material of the landscape gives where the mesh is, as that material shows
-// without a terrain (its first layer), with its parameters apart from those
-// of the mesh. Without a landscape that writes it, the sample is not
-// translated.
+// A mesh that samples the virtual texture a landscape writes reads the base
+// color Mirai keeps of the ground under it, black where it keeps none, and
+// Unreal's constant of any other output of the texture, with a note: it does
+// not evaluate the material of the landscape. Without a landscape that
+// writes it, the sample is not translated.
 @(test)
 a_mesh_reads_what_the_landscape_writes_where_it_is :: proc(t:^testing.T) {
     b:=material_begin("M_Grass")
@@ -1491,9 +1491,12 @@ a_mesh_reads_what_the_landscape_writes_where_it_is :: proc(t:^testing.T) {
     defer translated_destroy(&translated)
     testing.expect_value(t,len(translated.untranslated),0)
     testing.expect_value(t,len(translated.layers),0)
-    testing.expect_value(t,translated.info.base_color,[3]f32{0.1,0.6,0.1})
-    testing.expect(t,abs(translated.info.metallic-0.3)<1e-6,"the Wet of the landscape")
-    testing.expect(t,abs(translated.info.roughness-0.9)<1e-6,"its own Wet")
+    testing.expectf(t,strings.contains(translated.program.source,"mirai_ground_color(ctx,ctx.world_position,float4(float3(0.0,0.0,0.0),0.0)).rgb"),"the base color is that of the ground: %s",translated.program.source)
+    for parameter in translated.program.parameters {testing.expectf(t,!strings.contains(parameter.name,"M_Ground"),"it takes no parameter of the landscape: %s",parameter.name)}
+    testing.expectf(t,strings.contains(translated.program.source,"s.metallic=0.5;") && strings.contains(translated.program.source,"\"default\":0.9}"),"the roughness of the texture is Unreal's constant, beside its own Wet: %s",translated.program.source)
+    noted:=false
+    for n in translated.notes {noted||=strings.contains(n,"is read as the color of the ground alone: its Roughness is")}
+    testing.expectf(t,noted,"a note says the roughness is not read: %v",translated.notes)
     alone,alone_error:=translate(&lib,material)
     if !testing.expect_value(t,alone_error.code,Error_Code.None) {return}
     defer translated_destroy(&alone)

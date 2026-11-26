@@ -149,7 +149,7 @@ carry_of :: proc(op:Op,landscape:bool,sky:bool) -> Carry {
          .Particle_Radius,.Sun_Direction,.Arguments,.Floor,.Ceil,.Round,.Trunc,.Sign,.Step,.Less,.Less_Equal:
         return .Zero
     case .Sample,.Sample_Grad,.Texture_Read,.Noise,.Vector_Noise,.Custom,.Custom_Output,.Vertex_Color,.Vertex_Tangent,
-         .Vertex_Bitangent,.Pixel_Normal,.Layer_Weight,.Pixel_Depth,.Scene_Depth,.Camera_Vector,.Camera_Position,.Fresnel,.Ddx,.Ddy:
+         .Vertex_Bitangent,.Pixel_Normal,.Layer_Weight,.Pixel_Depth,.Scene_Depth,.Camera_Vector,.Camera_Position,.Fresnel,.Ddx,.Ddy,.Ground_Color:
         return .Opaque
     }
     return .Chain
@@ -173,6 +173,7 @@ opaque_name :: proc(g:^Graph,n:u32) -> string {
     case .Vertex_Normal,.Pixel_Normal:return "the normal"
     case .Layer_Weight:return "the weight of a landscape layer"
     case .Pixel_Depth,.Scene_Depth:return "the depth"
+    case .Ground_Color:return "the color of the ground"
     }
     return fmt.tprintf("%v",node.op)
 }
@@ -472,6 +473,7 @@ line_emit :: proc(m:^Emitter,n:u32,indent:string) {
     // Unreal keeps it above a thousandth of a centimetre.
     case .Particle_Radius:code="max(ctx.particle_radius*100.0,0.001)"
     case .Texture_Size:code=fmt.tprintf("mirai_texture_size(%s)",operand(m,a))
+    case .Ground_Color:code=fmt.tprintf("mirai_ground_color(ctx,ctx.world_position,float4(%s,0.0)).rgb",literal(node.value,3))
     case .Texture_Read:
         read:=m.g.textures[node.index].read
         code=fmt.tprintf("%s(\"%s\",%s)",read.function,read.name,operand(m,a))

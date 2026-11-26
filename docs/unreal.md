@@ -456,17 +456,17 @@ it names). Everything lives in the library's arena.
   dissolve) is no mask map: the material is blended, its program covering whole where the mask
   reaches the cutoff and nothing elsewhere, and the import says why. A mask that keeps every point (unconnected, or a
   constant that reaches the cutoff) tests nothing: the material is opaque.
-- **Runtime virtual textures.** Mirai has none: a `RuntimeVirtualTextureSample` (or its parameter)
-  is what the material that writes that texture gives at the point of the sample, its graph
-  evaluated there (`Options.writers`, the landscapes of a level that list it in
-  `RuntimeVirtualTextures`). The writer gives the inputs of its `RuntimeVirtualTextureOutput`
-  (where `RuntimeVirtualTextureReplace` takes `VirtualTextureOutput`) or, without one, its base
-  color, specular, roughness, normal in the world and the height of the point; the sample keeps
-  them as the texture does (0 to 1, a unit normal) and gives Unreal's constants for an output its
-  content does not hold or without a texture. The landscape material that reads back what it
-  writes does so with its own weights and branch; another surface (grass over the ground) sees
-  the landscape's material as it shows without a terrain, its first layer, with the landscape's
-  coordinates of its own place, and its parameters named after that material. Without a writer,
+- **Runtime virtual textures.** A `RuntimeVirtualTextureSample` (or its parameter) reads what the
+  landscape that lists the texture in `RuntimeVirtualTextures` writes (`Options.writers`). The
+  landscape material that reads back what it writes is its own graph at the point, with its
+  weights and branch: the inputs of its `RuntimeVirtualTextureOutput` (where
+  `RuntimeVirtualTextureReplace` takes `VirtualTextureOutput`) or, without one, its base color,
+  specular, roughness, normal in the world and the height of the point, kept as the texture does
+  (0 to 1, a unit normal). Another surface (grass over the ground) reads the base color Mirai
+  keeps of the ground under it, one sample of what the terrain shows there with every layer
+  (`mirai_ground_color`), black where the ground keeps none; any other output of the texture is
+  Unreal's constant, with a note, as Mirai keeps the color alone. A sample gives Unreal's
+  constants too for an output its content does not hold or without a texture. Without a writer,
   or sampled at another place, the sample is not translated.
 - **Textures written while the game runs.** A render target that writes a grid, or a texture
   parameter Unreal fills at runtime (FluidNinja's buffers), has no image: `Options.reads` names

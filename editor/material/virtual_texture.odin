@@ -5,19 +5,18 @@ import "core:strings"
 import unreal "project:plugins/unreal/editor/package"
 
 // Runtime virtual textures. Unreal renders what some primitives write into
-// one, and materials read it back where they are; Mirai has none. A sample is
-// what the material that writes the texture gives at the point of the
-// sample: that material's graph, evaluated there. The landscape material
-// that reads back what it writes is evaluated with its own weights; another
-// surface (grass over the ground) evaluates the landscape's material as it
-// shows without a terrain, its first layer, at its own place in the world.
+// one, and materials read it back where they are. The landscape material
+// that reads back what it writes is what its own graph gives at the point,
+// with its own weights. Another surface (grass over the ground) reads the
+// base color Mirai keeps of the ground under it (mirai_ground_color), which
+// is the terrain as it shows there, every layer of it; of the other outputs
+// of the texture, which Mirai keeps none of, it reads Unreal's constants.
 
 // What writes a runtime virtual texture: the material of a landscape that
-// draws into it, and where the landscape is.
+// draws into it.
 Virtual_Texture_Writer :: struct {
-    texture:string,        // object path of the RuntimeVirtualTexture
-    material:string,       // object path of the material or instance that writes it
-    coordinates:[2][4]f32, // of its landscape from the world, as Landscape_Mapping
+    texture:string,  // object path of the RuntimeVirtualTexture
+    material:string, // object path of the material or instance that writes it
 }
 
 // ERuntimeVirtualTextureMaterialType, in its order.
@@ -95,6 +94,11 @@ virtual_texture_sample :: proc(e:^Evaluator,o:Object,output:i32,scope:i32) -> Va
     writer:^Virtual_Texture_Writer
     for &w in e.writers {if strings.equal_fold(w.texture,path) {writer=&w;break}}
     if writer==nil {return untranslated(e,o,fmt.tprintf("no landscape of the import writes %s",path))}
+    if !strings.equal_fold(writer.material,e.material) {
+        if slot==.Base_Color {return nodes(node_add(g,{op=.Ground_Color,width=3,value=VIRTUAL_OUTPUT_DEFAULTS[slot],args={NONE,NONE,NONE}}))}
+        note(e,"%s is read as the color of the ground alone: its %s is %v everywhere",path,VIRTUAL_OUTPUT_NAMES[slot],VIRTUAL_OUTPUT_DEFAULTS[slot][:VIRTUAL_OUTPUT_WIDTHS[slot]])
+        return default
+    }
     value:=writer_value(e,o,writer,slot)
     if value.node==NONE {return NO_VALUE}
     n:=convert(g,value.node,VIRTUAL_OUTPUT_WIDTHS[slot])
@@ -110,50 +114,24 @@ virtual_texture_sample :: proc(e:^Evaluator,o:Object,output:i32,scope:i32) -> Va
     return nodes(n)
 }
 
-// What a writer gives an output at the point of the sample o, in a scope of
-// its own: the material it writes by (RuntimeVirtualTextureReplace takes its
-// VirtualTextureOutput there) with its own parameters, under its name.
+// What the material translated, which writes the texture, gives an output
+// of it at the point of the sample o: what it writes by
+// (RuntimeVirtualTextureReplace takes its VirtualTextureOutput there), with
+// its own values and layers.
 @(private)
 writer_value :: proc(e:^Evaluator,o:Object,w:^Virtual_Texture_Writer,slot:Virtual_Output) -> Value {
     material,found:=object_find(e.lib,w.material)
     if !found {return untranslated(e,o,fmt.tprintf("%s, the material that writes it, could not be read",w.material))}
-    out:=e.overrides.allocator
-    chain,chain_error:=chain_read(e.lib,material,out)
+    chain,chain_error:=chain_read(e.lib,material,e.overrides.allocator)
     if chain_error.code!=.None {return untranslated(e,o,chain_error.message)}
     base:=chain.material
     inputs:=base
     if data,has_data:=object_child(base,"MaterialEditorOnlyData");has_data {inputs=data}
-    // The material translated writes what it reads back with its own values and layers.
-    own:=strings.equal_fold(w.material,e.material)
-    saved_overrides,saved_stack,saved_layer,saved_layers:=e.overrides,e.stack,e.layer,e.layers
-    saved_landscape,saved_coordinates,saved_ue5,saved_prefix,saved_writing:=e.landscape,e.coordinates,e.ue5,e.prefix,e.writing
-    defer {
-        e.writing=saved_writing
-        if !own {
-            e.overrides,e.stack,e.layer,e.layers=saved_overrides,saved_stack,saved_layer,saved_layers
-            e.landscape,e.coordinates,e.ue5,e.prefix=saved_landscape,saved_coordinates,saved_ue5,saved_prefix
-        }
-    }
-    if !own {
-        e.overrides,e.stack,e.layer=chain.overrides,chain.stack,""
-        e.layers=make([dynamic]string,out)
-        e.landscape,e.coordinates=nil,&w.coordinates
-        e.ue5=base.pkg.p.summary.version_ue5>0
-        e.prefix=fmt.aprintf("%s.",object_name(material),allocator=out)
-    }
+    writing:=e.writing
+    defer e.writing=writing
     e.writing=true
-    // As a translation, twice when it has layers: the first finds them, the
-    // second shows the first.
-    value:=NO_VALUE
-    for pass in 0..<(own?1:2) {
-        if pass==1 && len(e.layers)==0 {break}
-        append(&e.scopes,Scope{parent=-1})
-        value=writer_output(e,base,inputs,slot,i32(len(e.scopes)-1))
-    }
-    if !own && len(e.layers)>0 {
-        note(e,"%s is what %s writes as its layer %s: a program of a mesh does not see the layers painted under it",w.texture,object_name(material),e.layers[0])
-    }
-    return value
+    append(&e.scopes,Scope{parent=-1})
+    return writer_output(e,base,inputs,slot,i32(len(e.scopes)-1))
 }
 
 // An output of what a material writes to a virtual texture: an input of its

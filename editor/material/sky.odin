@@ -76,7 +76,7 @@ sky_graph :: proc(lib:^Library,material:Object,textures:=Offset_Textures{},alloc
         #partial switch s.g.nodes[n].op {
         case .Noise,.Vector_Noise,.Custom,.Custom_Output,.Arguments,.Ddx,.Ddy,.Sample_Grad,.Texture_Size,.Sun_Direction:
             s.program=true
-        case .Screen_Position,.Screen_Size,.Scene_Depth,.Layer_Weight,.Particle_Data,.Particle_Radius,.Texture_Read:
+        case .Screen_Position,.Screen_Size,.Scene_Depth,.Layer_Weight,.Particle_Data,.Particle_Radius,.Texture_Read,.Ground_Color:
             s.why="it reads the image of the view, what only a terrain or a particle gives, or a texture the game writes as it runs"
             return
         }

@@ -63,13 +63,15 @@ Op :: enum u8 {
     // Ddx and Ddy: how much args[0] changes to the next pixel of the image
     // along x and along y. Sample_Grad: a Sample filtered by the
     // derivatives of its uv given in args[2] (along x, then along y).
-    Texture_Size,Noise,Vector_Noise,Custom,Custom_Output,Arguments,Texture_Read,Ddx,Ddy,Sample_Grad,
+    // Ground_Color: the base color the ground keeps under the point
+    // (mirai_ground_color), value where it keeps none.
+    Texture_Size,Noise,Vector_Noise,Custom,Custom_Output,Arguments,Texture_Read,Ddx,Ddy,Sample_Grad,Ground_Color,
 }
 
 UNARY :: bit_set[Op]{.Abs,.Floor,.Ceil,.Frac,.Round,.Trunc,.Sqrt,.Sin,.Cos,.Tan,.Asin,.Acos,.Atan,.Exp,.Exp2,.Log,.Log2,.Saturate,.Sign,.Length,.Normalize}
 CONTEXT :: bit_set[Op]{.UV,.Vertex_Color,.Time,.World_Position,.Origin,.Object_Position,.Object_Radius,.Actor_Position,.Object_Axis,.Object_Bounds,.Layer_Weight,.Vertex_Normal,.Vertex_Tangent,.Vertex_Bitangent,.Pixel_Normal,.Camera_Vector,.Camera_Position,.Screen_Position,.Screen_Size,.Per_Instance_Random,.Two_Sided_Sign,.Pixel_Depth,.Scene_Depth,.Particle_Data,.Particle_Random,.Particle_Radius,.Sun_Direction}
 // What the CPU does not evaluate: the context and what only a program computes.
-PROGRAM :: CONTEXT+{.Texture_Size,.Noise,.Vector_Noise,.Custom,.Custom_Output,.Arguments,.Texture_Read,.Ddx,.Ddy,.Sample_Grad}
+PROGRAM :: CONTEXT+{.Texture_Size,.Noise,.Vector_Noise,.Custom,.Custom_Output,.Arguments,.Texture_Read,.Ddx,.Ddy,.Sample_Grad,.Ground_Color}
 // What makes a node vary over the surface: its context and the textures it reads.
 VARYING :: PROGRAM+{.Sample,.Texture}
 
