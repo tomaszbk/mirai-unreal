@@ -1216,8 +1216,8 @@ cooked_shader_program :: proc(description,pixel,vertex:string,allocator:=context
     for o in ps.outputs {
         if o.semantic=="SV_Target"&&o.index>=0&&o.index<4&&o.used {target[o.index]=o.base}
     }
+    masked:=strings.has_suffix(blend,"BLEND_Masked")
     strings.write_string(&w,"    Mirai_Surface s = mirai_surface_default(ctx);\n")
-    strings.write_string(&w,"    s.alpha = e.discarded ? 0.0 : 1.0;\n")
     if target[0]>=0 {fmt.sbprintfln(&w,"    float3 scene = float3(e.pout[%d].v, e.pout[%d].v, e.pout[%d].v);",target[0],target[0]+1,target[0]+2)}
     if target[1]>=0&&target[2]>=0&&target[3]>=0 {
         // Unreal's surface targets: the normal as half of it plus a half; metallic, specular
@@ -1234,20 +1234,22 @@ cooked_shader_program :: proc(description,pixel,vertex:string,allocator:=context
         // The shading model in the low four bits of the last channel: zero is unlit.
         fmt.sbprintfln(&w,"    if ((int(e.pout[%d].v * 255.0 + 0.5) & 15) == 0) {{ s.unlit = true; s.base_color = float3(0.0); }}",target[2]+3)
     } else if target[0]>=0 {
+        if !masked {strings.write_string(&w,"    s.alpha = e.discarded ? 0.0 : 1.0;\n")}
         // One target: the colour it shows, and how much of it. What adds its light writes it
         // already scaled and no coverage. A surface that takes light shows it lit by the
         // even white sky its shaders read; its light adds to what it shows unlit, so the two
         // give the colour it reflects, which Mirai lights with the lights at the point.
         if strings.contains(strings.to_string(w),"dx_sky(e,") {
-            fmt.sbprintfln(&w,"    for (int i = 0; i < DX_PIXEL_OUTPUTS; i++) e.pout[i] = d_c(0.0);\n    e.discarded = false;\n    e.sky = 0.0;\n    dx_pixel(e);\n    s.alpha = e.discarded ? 0.0 : 1.0;")
+            fmt.sbprintfln(&w,"    for (int i = 0; i < DX_PIXEL_OUTPUTS; i++) e.pout[i] = d_c(0.0);\n    e.discarded = false;\n    e.sky = 0.0;\n    dx_pixel(e);")
+            if !masked {strings.write_string(&w,"    s.alpha = e.discarded ? 0.0 : 1.0;\n")}
             fmt.sbprintfln(&w,"    float3 unlit = float3(e.pout[%d].v, e.pout[%d].v, e.pout[%d].v);",target[0],target[0]+1,target[0]+2)
             strings.write_string(&w,"    s.unlit = false;\n    s.base_color = max(scene - unlit, float3(0.0));\n    s.emission = max(unlit, float3(0.0));\n")
         } else {
             strings.write_string(&w,"    s.unlit = true;\n    s.base_color = float3(0.0);\n    s.emission = max(scene, float3(0.0));\n")
         }
         switch {
-        case strings.has_suffix(blend,"BLEND_Additive"):
-        case strings.has_suffix(blend,"BLEND_Translucent")||strings.has_suffix(blend,"BLEND_Masked")||strings.has_suffix(blend,"BLEND_Opaque")||blend=="":
+        case strings.has_suffix(blend,"BLEND_Additive")||masked:
+        case strings.has_suffix(blend,"BLEND_Translucent")||strings.has_suffix(blend,"BLEND_Opaque")||blend=="":
             fmt.sbprintfln(&w,"    if (!e.discarded) s.alpha = saturate(e.pout[%d].v);",target[0]+3)
         case:
             note_add(&notes,fmt.tprintf("the blend %s",blend))
