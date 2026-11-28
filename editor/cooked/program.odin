@@ -290,6 +290,7 @@ PARTICLE_FACTORIES :: [5]Particle_Factory{
 
 // Resources of the scene's buffer, by their index in its layout.
 @(private="file") SCENE_INSTANCE_DATA :: 3
+@(private="file") SCENE_INSTANCE_PAYLOAD :: 4
 @(private="file") SCENE_PRIMITIVE_DATA :: 5
 
 @(private="file") PROGRAM_MAX_FIELDS :: 32
@@ -692,7 +693,7 @@ stage_rewrite :: proc(w:^strings.Builder,source:string,s:^Stage,feeds:^Stage,is_
                 fmt.sbprintf(w,integer ? "asint(%s)" : "%s",fmt.tprintf(answer,args[2]) if strings.contains(answer,"%s") else answer)
             case b.buffer=="Scene"&&b.resource==SCENE_PRIMITIVE_DATA:
                 fmt.sbprintf(w,integer ? "asint(dx_primitive(e,%s))" : "dx_primitive(e,%s)",args[2])
-            case b.buffer=="Scene"&&b.resource==SCENE_INSTANCE_DATA:
+            case b.buffer=="Scene"&&(b.resource==SCENE_INSTANCE_DATA||b.resource==SCENE_INSTANCE_PAYLOAD):
                 strings.write_string(w,integer ? "int4(0)" : "float4(0.0)")
             case:
                 note_add(notes,fmt.tprintf("the buffer %s of %s",b.name!="" ? b.name : fmt.tprintf("%d",b.resource),b.buffer))

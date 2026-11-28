@@ -322,13 +322,14 @@ cooked_program_answers_global_sdf_and_material_collections :: proc(t:^testing.T)
             {"Id":1,"Semantic":"SV_Target","Index":1,"Rows":1,"Integer":false,"Used":true},
             {"Id":2,"Semantic":"SV_Target","Index":2,"Rows":1,"Integer":false,"Used":true},
             {"Id":3,"Semantic":"SV_Target","Index":3,"Rows":1,"Integer":false,"Used":true}],
- "UniformBuffers":[{"Name":"View","Layout":"cfe9c681"},{"Name":"MaterialCollection0","Layout":"12345678"}],
+ "UniformBuffers":[{"Name":"View","Layout":"cfe9c681"},{"Name":"MaterialCollection0","Layout":"12345678"},{"Name":"Scene","Layout":"f7e1b302"}],
  "Bindings":[{"Kind":"Constant_Buffer","Slot":0,"Buffer":"View","Size":6796,"Registers":[0,253,254,256],"Members":[
                {"Register":0,"Names":["TranslatedWorldToClip[row 0]"]},
                {"Register":253,"Names":["GlobalDistanceFieldMipFactor.x","GlobalDistanceFieldMipTransition.y","GlobalDistanceFieldClipmapSizeInPages.z"]},
                {"Register":254,"Names":["GlobalDistanceFieldInvPageAtlasSize.xyz"]},
                {"Register":256,"Names":["GlobalVolumeTexelSize.x","MaxGlobalDFAOConeDistance.y","NumGlobalSDFClipmaps.z","CoveredExpandSurfaceScale.w"]}]},
              {"Kind":"Constant_Buffer","Slot":1,"Buffer":"MaterialCollection0","Size":1824,"Registers":[1]},
+             {"Kind":"Raw_Buffer","Slot":2,"Buffer":"Scene","Resource":4},
              {"Kind":"Texture","Slot":0,"Buffer":"View","Resource":21,"Name":"GlobalDistanceFieldPageAtlasTexture"},
              {"Kind":"Texture","Slot":1,"Buffer":"View","Resource":23,"Name":"GlobalDistanceFieldPageTableTexture"}]},
 "Parameters":{"Name":"MI_Stair","Evaluated":{"UniformBuffer":[],"TextureBindings":[]}},
@@ -341,6 +342,7 @@ v1=dx_cb(e,0,253);
 v1=dx_cb(e,0,254);
 v1=dx_cb(e,0,256);
 v2=dx_cb(e,1,1);
+v1=dx_raw(e,2,(0),0);
 v1=dx_sample_level3(e,0,0,v1,v1,v1,0.0);
 v1=dx_sample_level3(e,1,0,v1,v1,v1,0.0);
 dx_output(e,3,0,0,d_c(v2[0]));
