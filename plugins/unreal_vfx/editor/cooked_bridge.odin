@@ -322,6 +322,9 @@ build_cooked_emitter :: proc(
                     append(&limits,fmt.aprintf("sprites held at (%.2f, %.2f) of their image: they are held at its centre",px,py,allocator=allocator))
                 }
             }
+            if bg,has_bg:=robj["BoundingGeometry"].(json.Array);has_bg && len(bg)>=3 {
+                layer.info.cutout,layer.info.cutout_count=sprite_cutout_from_bounding_geometry(bg)
+            }
         case "ribbon":
             layer.info.render=.Ribbon
             if strings.contains(jstr(settings["FacingMode"]),"Custom") {layer.info.ribbon_axis=.Emitter_Up}
@@ -459,6 +462,51 @@ write_ident :: proc(b:^strings.Builder,s:string) {
         ok:=(c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')
         strings.write_byte(b,ok ? c : '_')
     }
+}
+
+// Converts NiagaraSpriteRendererProperties::BoundingGeometry (UV-space convex polygon points;
+// 4 or 8 per sub-image frame) into Mirai's [PARTICLE_CUTOUT_VERTICES][2]f32 cutout polygon.
+// Single-frame 3..8 vertex polygons pass through clamped to [0,1]; multi-frame arrays reduce to
+// the tight axis-aligned bounding rect across all frames so no flipbook frame is clipped.
+// Returns count=0 when degenerate or covering the full unit quad.
+@(private)
+sprite_cutout_from_bounding_geometry :: proc(arr:json.Array) -> (verts:[effect.PARTICLE_CUTOUT_VERTICES][2]f32,count:u32) {
+    if len(arr)<3 {return}
+    pts:=make([dynamic][2]f32,0,len(arr),context.temp_allocator)
+    for item in arr {
+        obj,ok:=item.(json.Object)
+        if !ok {continue}
+        x,ok_x:=jf32(obj["X"])
+        y,ok_y:=jf32(obj["Y"])
+        if !ok_x || !ok_y {continue}
+        append(&pts,[2]f32{clamp(x,0,1),clamp(y,0,1)})
+    }
+    if len(pts)<3 {return}
+    lo,hi:=pts[0],pts[0]
+    for p in pts[1:] {
+        lo.x=min(lo.x,p.x);lo.y=min(lo.y,p.y)
+        hi.x=max(hi.x,p.x);hi.y=max(hi.y,p.y)
+    }
+    if hi.x-lo.x<=1e-4 || hi.y-lo.y<=1e-4 {return}
+    if len(pts)<=effect.PARTICLE_CUTOUT_VERTICES {
+        // Compute signed area; skip degenerate polygons and full unit quads.
+        area:f32
+        for i in 0..<len(pts) {
+            a,b:=pts[i],pts[(i+1)%len(pts)]
+            area+=a.x*b.y-b.x*a.y
+        }
+        abs_area:=abs(area)*0.5
+        if abs_area<=1e-4 || abs_area>=0.999 {return}
+        for p,i in pts {verts[i]=p}
+        return verts,u32(len(pts))
+    }
+    // Multi-frame flipbook BoundingGeometry: conservative union bounding rect over all frames.
+    if lo.x<=1e-3 && lo.y<=1e-3 && hi.x>=0.999 && hi.y>=0.999 {return}
+    verts[0]={lo.x,lo.y}
+    verts[1]={hi.x,lo.y}
+    verts[2]={hi.x,hi.y}
+    verts[3]={lo.x,hi.y}
+    return verts,4
 }
 
 @(private)

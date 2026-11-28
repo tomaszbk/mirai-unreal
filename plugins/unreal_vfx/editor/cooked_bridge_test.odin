@@ -298,3 +298,98 @@ cooked_niagara_bridge_names_bitwise_and_zero_leaks :: proc(t:^testing.T) {
         if os.exists(vfx_dir) {testing.expectf(t,res.compiled,"bitwise Vfx Slang did not compile: %v",res.diagnostics)}
     }
 }
+
+@(test)
+cooked_niagara_bridge_maps_sprite_bounding_geometry_cutouts :: proc(t:^testing.T) {
+    // Table-driven check for single-frame 4-vert diamond, real Fortnite 8-vert cutout
+    // (NS_Daisy_Mushroom_Bounce Slurp_SodaPop), multi-frame flipbook union, and full-quad skip.
+    doc:=`{
+      "Schema": "ue5parse.niagara/2",
+      "Name": "NS_CutoutTest",
+      "Emitters": [
+        {
+          "Name": "Diamond",
+          "Renderers": [{
+            "Kind": "sprite",
+            "Class": "NiagaraSpriteRendererProperties",
+            "BoundingGeometry": [
+              {"X": 0.5, "Y": 0.0},
+              {"X": 1.0, "Y": 0.5},
+              {"X": 0.5, "Y": 1.0},
+              {"X": 0.0, "Y": 0.5}
+            ]
+          }]
+        },
+        {
+          "Name": "Slurp_SodaPop",
+          "Renderers": [{
+            "Kind": "sprite",
+            "Class": "NiagaraSpriteRendererProperties",
+            "BoundingGeometry": [
+              {"X": 0.375, "Y": 0.6453125},
+              {"X": 0.46354166, "Y": 0.7161458},
+              {"X": 0.6104911, "Y": 0.7896205},
+              {"X": 0.8046875, "Y": 0.75},
+              {"X": 0.85, "Y": 0.5},
+              {"X": 0.7, "Y": 0.25},
+              {"X": 0.45, "Y": 0.2},
+              {"X": 0.3, "Y": 0.45}
+            ]
+          }]
+        },
+        {
+          "Name": "FullQuad",
+          "Renderers": [{
+            "Kind": "sprite",
+            "Class": "NiagaraSpriteRendererProperties",
+            "BoundingGeometry": [
+              {"X": 0.0, "Y": 0.0},
+              {"X": 1.0, "Y": 0.0},
+              {"X": 1.0, "Y": 1.0},
+              {"X": 0.0, "Y": 1.0}
+            ]
+          }]
+        },
+        {
+          "Name": "Flipbook",
+          "Renderers": [{
+            "Kind": "sprite",
+            "Class": "NiagaraSpriteRendererProperties",
+            "Settings": {"SubImageSize": {"X": 2.0, "Y": 2.0}},
+            "BoundingGeometry": [
+              {"X": 0.1, "Y": 0.1}, {"X": 0.5, "Y": 0.1}, {"X": 0.5, "Y": 0.5}, {"X": 0.1, "Y": 0.5},
+              {"X": 0.2, "Y": 0.2}, {"X": 0.8, "Y": 0.2}, {"X": 0.8, "Y": 0.7}, {"X": 0.2, "Y": 0.7},
+              {"X": 0.3, "Y": 0.3}, {"X": 0.6, "Y": 0.3}, {"X": 0.6, "Y": 0.6}, {"X": 0.3, "Y": 0.6}
+            ]
+          }]
+        }
+      ]
+    }`
+    sys,err:=cooked_niagara_build(doc)
+    defer cooked_vfx_system_destroy(&sys)
+    if !testing.expectf(t,err==nil,"unexpected error: %v",err) {return}
+    if !testing.expect_value(t,len(sys.emitters),4) {return}
+
+    // 0: 4-vertex diamond preserved verbatim.
+    d:=sys.emitters[0].layers[0].info
+    testing.expect_value(t,d.cutout_count,u32(4))
+    testing.expect_value(t,d.cutout[0],[2]f32{0.5,0.0})
+    testing.expect_value(t,d.cutout[2],[2]f32{0.5,1.0})
+    testing.expect_value(t,effect.particle_validate({info=d}).message,"")
+
+    // 1: 8-vertex real Fortnite polygon preserved verbatim.
+    s:=sys.emitters[1].layers[0].info
+    testing.expect_value(t,s.cutout_count,u32(8))
+    testing.expect(t,abs(s.cutout[0].x-0.375)<1e-5 && abs(s.cutout[7].y-0.45)<1e-5)
+    testing.expect_value(t,effect.particle_validate({info=s}).message,"")
+
+    // 2: Full unit quad collapses to 0 (default quad draw).
+    q:=sys.emitters[2].layers[0].info
+    testing.expect_value(t,q.cutout_count,u32(0))
+
+    // 3: Multi-frame flipbook reduces to conservative bounding rect [0.1..0.8] x [0.1..0.7].
+    fb:=sys.emitters[3].layers[0].info
+    testing.expect_value(t,fb.cutout_count,u32(4))
+    testing.expect(t,abs(fb.cutout[0].x-0.1)<1e-5 && abs(fb.cutout[2].x-0.8)<1e-5 && abs(fb.cutout[2].y-0.7)<1e-5)
+    testing.expect_value(t,effect.particle_validate({info=fb}).message,"")
+}
