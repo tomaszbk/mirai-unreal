@@ -49,51 +49,188 @@ cooked_shader_program_destroy :: proc(p:^Cooked_Shader_Program,allocator:=contex
     p^={}
 }
 
-// The layouts of the engine's uniform buffers this file answers, by the hash their shaders
-// carry: a build of the engine that lays one out differently has another hash, and its
-// materials are refused instead of read wrong.
+// The engine's uniform buffers are read by the names program.json gives their members (Members
+// by register of a constant buffer, Name of a resource): ue5parse names a buffer only where its
+// layout table has the hash the shader carries, so a register is never read by a number another
+// build of the engine lays out elsewhere. These buffers are answered only by name: a program
+// that reads one without names is refused.
 @(private="file")
-KNOWN_LAYOUTS :: [6][2]string{{"View","cfe9c681"},{"Scene","f7e1b302"},{"LocalVF","3aef5598"},{SKIN_PASS_THROUGH,"fc97ef48"},{TRANSLUCENT_PASS,"642995f2"},{OPAQUE_PASS,"1a15d850"}}
+NAMED_BUFFERS :: [?]string{"View","LocalVF","Primitive",TRANSLUCENT_PASS,OPAQUE_PASS,TRANSLUCENT_SELF_SHADOW,
+    "NiagaraSpriteVF","NiagaraRibbonVF","NiagaraMeshVF","SpriteVF","MeshParticleVF"}
+
+// The buffers no layout of ue5parse names, answered by register or resource index: by the hash
+// of the layout those numbers are of, so another layout is refused instead of read wrong.
+@(private="file")
+KNOWN_LAYOUTS :: [2][2]string{{"Scene","f7e1b302"},{SKIN_PASS_THROUGH,"fc97ef48"}}
+
+// One member of a named buffer and its value: a Slang expression as wide as the components of
+// the row the member takes (all four without a swizzle in its name), with ints as asfloat. ""
+// is zero on purpose, which is no note.
+@(private="file")
+Member_Answer :: struct {name,value:string}
+
+// The view's uniform buffer. The world it speaks of is the render's: no translation, no tile.
+// The camera is toward the eye, as far as the point is deep. The point's place in the image and
+// its place in the world are tied by SVPositionToTranslatedWorld, which here takes the pixel of
+// the point to the point with the derivatives of the surface. What places the volumes of fog
+// and of the lights near the view is zero, as are the clip transform of the render-relative
+// world, the overrides a debug view adds, and the subsurface scattering after the pass.
+@(private="file",rodata)
+view_members:=[?]Member_Answer{
+    {"SVPositionToTranslatedWorld[row 0]","float4(e.position_dx, 0.0)"},
+    {"SVPositionToTranslatedWorld[row 1]","float4(e.position_dy, 0.0)"},
+    {"SVPositionToTranslatedWorld[row 2]",""},
+    {"SVPositionToTranslatedWorld[row 3]","float4(e.position - e.position_dx * e.pixel.x - e.position_dy * e.pixel.y, 1.0)"},
+    // The right, the up and the front of the camera, and where it is.
+    {"CameraViewToTranslatedWorld[row 0]","float4(normalize(e.position_dx), 0.0)"},
+    {"CameraViewToTranslatedWorld[row 1]","float4(-normalize(e.position_dy), 0.0)"},
+    {"CameraViewToTranslatedWorld[row 2]","float4(-e.eye, 0.0)"},
+    {"CameraViewToTranslatedWorld[row 3]","float4(e.position + e.eye * e.depth, 1.0)"},
+    {"ViewToClip[row 3]","float4(0.0, 0.0, 10.0, 0.0)"}, // a perspective
+    {"ViewForward","-e.eye"},
+    {"InvDeviceZToWorldZTransform","float4(1.0, 0.0, 0.0, 1e30)"}, // a device depth is the depth
+    {"ScreenPositionScaleBias","float4(0.5, -0.5, 0.5, 0.5)"},
+    {"RelativeWorldCameraOriginTO","e.position + e.eye * e.depth"},
+    {"ViewOriginLow","e.position + e.eye * e.depth"},
+    {"TranslatedWorldCameraOrigin","e.position + e.eye * e.depth"},
+    {"WorldViewOriginLow","e.position + e.eye * e.depth"},
+    {"ViewSizeAndInvSize","float4(e.image, 1.0 / max(e.image, float2(1.0)))"},
+    {"BufferSizeAndInvSize","float4(e.image, 1.0 / max(e.image, float2(1.0)))"},
+    {"NumSceneColorMSAASamples","asfloat(1)"},
+    {"ProjectionDepthThicknessScale","1.0"},
+    {"PreExposure","1.0"},
+    {"OneOverPreExposure","1.0"},
+    {"TemporalAAParams","float4(0.0, 1.0, 0.0, 0.0)"}, // the first of one sample, no jitter
+    {VIEW_SKY_COLOR,"float4(1.0, 1.0, 1.0, 0.0)"},
+    {"DiffuseOverrideParameter","float4(0.0, 0.0, 0.0, 1.0)"}, // add, times
+    {"SpecularOverrideParameter","float4(0.0, 0.0, 0.0, 1.0)"},
+    {"NormalOverrideParameter","float4(0.0, 0.0, 0.0, 1.0)"},
+    {"RoughnessOverrideParameter","float2(0.0, 1.0)"},
+    {"AmbientOcclusionOverrideParameter","float2(0.0, 1.0)"},
+    {"PrevFrameGameTime","e.time"},
+    {"PrevFrameRealTime","e.time"},
+    {"OutOfBoundsMask",""},
+    {"WorldCameraMovementSinceLastFrame",""},
+    {"CullingSign","1.0"},
+    {"NearPlane","10.0"},
+    {"OrthoFarPlane",""},
+    {"GameTime","e.time"},
+    {"RealTime","e.time"},
+    {"DeltaTime","1.0 / 60.0"},
+    {"MaterialTextureMipBias",""},
+    {"MaterialTextureDerivativeMultiply","1.0"},
+    {"Random",""},
+    {"MaterialMaxEmissiveValue","1e30"},
+    {"FirstPersonScale",""},
+    {"PrevFirstPersonScale",""},
+    {"PostVolumeUserFlags",""},
+    {"RelativeWorldToClip[row 0]",""},
+    {"RelativeWorldToClip[row 1]",""},
+    {"RelativeWorldToClip[row 2]",""},
+    {"RelativeWorldToClip[row 3]",""},
+    {"ViewOriginHigh",""},
+    {"ViewTilePosition",""},
+    {"RelativePreViewTranslationTO",""},
+    {"TemporalAAJitter",""},
+    {"ViewRectMin",""},
+    {"FrameNumber",""},
+    {"FrameCounter",""},
+    {"StateFrameIndexMod8",""},
+    {"StateFrameIndex",""},
+    {"StateOutputFrameIndex",""},
+    {"DebugViewModeMask",""},
+    {"WorldIsPaused",""},
+    {"CameraCut",""},
+    {"UnlitViewmodeMask",""},
+    {"TranslucencyLightingVolumeMin[0]",""},
+    {"TranslucencyLightingVolumeMin[1]",""},
+    {"TranslucencyLightingVolumeInvSize[0]",""},
+    {"TranslucencyLightingVolumeInvSize[1]",""},
+    {VIEW_SUN_DIRECTION,""},
+    {"NormalCurvatureToRoughnessScaleBias",""},
+    {"RenderingReflectionCaptureMask",""},
+    {"bCheckerboardSubsurfaceProfileRendering",""},
+    {"VolumetricFogInvGridSize",""},
+    {"VolumetricFogGridZParams",""},
+    {"VolumetricFogScreenToResourceUV",""},
+    {"VolumetricFogUVMax",""},
+    {"EnableSkyLight",""},
+    {"HairRenderInfoBits",""},
+    {"HairComponents",""},
+    {"bSubsurfacePostprocessEnabled",""},
+    {"EnvironmentComponentsFlags",""},
+}
+// The light of the sky in the view's buffer. A program is not told the lights of the scene: the
+// sky its shaders read is even and white, and what it adds is the colour Mirai lights.
+@(private="file") VIEW_SKY_COLOR :: "SkyLightColor"
+@(private="file") LIMIT_EVEN_SKY :: "the light of a surface that blends comes from all around it, as Mirai lights it at the point: not by the direction of each light"
+// The direction of the sun. A program does not know where the sun is.
+@(private="file") VIEW_SUN_DIRECTION :: "AtmosphereLightDirection[0]"
 
 // The uniform buffer of the pass that draws what blends. Its constants are those of the fog of
-// the scene, off here (Mirai fogs what it draws itself), and whether the sky lights a surface;
-// of its resources a program reads the
-// depth of the scene behind the surface, the custom depth and how much the eye has adapted.
+// the scene, off here (Mirai fogs what it draws itself), of the lights, zero, and whether the
+// sky lights a surface in its own pass: it does, since that even white sky is how a program
+// learns the colour it reflects. Every other member is zero without a note.
 @(private="file") TRANSLUCENT_PASS :: "TranslucentBasePass"
-@(private="file") TRANSLUCENT_SCENE_DEPTH :: 35
-@(private="file") TRANSLUCENT_FOG_VOLUME :: 23
-// The custom depth of the scene textures: nothing draws into it here, so it is as far as can be.
-@(private="file") TRANSLUCENT_CUSTOM_DEPTH :: 46
-@(private="file") CUSTOM_DEPTH_FAR :: "float4(1e9)"
-@(private="file") TRANSLUCENT_EYE_ADAPTATION :: 95
-// What lights a surface that blends and takes light. A program is not told the lights of the
-// scene: the sky its shaders read is even and white, and what it adds is the colour Mirai
-// lights. The volume of the lights near the view (two cascades, 68 to 71), that of the
-// bounced light (90) and the noise that dithers them (98, 99) are empty, as is the shadow a
-// surface casts on itself.
-// Whether the sky lights the surface in its own pass (the first value of the register, an
-// integer): it does, since that even white sky is how a program learns the colour it reflects.
-@(private="file") TRANSLUCENT_USE_SKY :: 117
-@(private="file") TRANSLUCENT_LIGHT_VOLUME :: [4]int{68,69,70,71}
-@(private="file") TRANSLUCENT_BOUNCED_LIGHT :: 90
-@(private="file") TRANSLUCENT_NOISE :: [2]int{98,99}
+@(private="file",rodata)
+translucent_members:=[1]Member_Answer{{"Shared.UseBasePassSkylight","asfloat(1)"}}
 @(private="file") TRANSLUCENT_SELF_SHADOW :: "TranslucentSelfShadow"
-// The light of the sky in the view's buffer: its colour, and seven rows of spherical
-// harmonics, of which the fourth value of the first three is the even part of each channel.
-@(private="file") VIEW_SKY_COLOR :: 216
-@(private="file") VIEW_SKY_IRRADIANCE :: 48
-@(private="file") LIMIT_EVEN_SKY :: "the light of a surface that blends comes from all around it, as Mirai lights it at the point: not by the direction of each light"
 
-// The uniform buffer of the pass that draws what is opaque: of its resources a program reads
-// how much the eye has adapted.
+// The uniform buffer of the pass that draws what is opaque.
 @(private="file") OPAQUE_PASS :: "OpaqueBasePass"
-@(private="file") OPAQUE_EYE_ADAPTATION :: 51
-// The direction of the sun in the view's buffer. A program does not know where the sun is.
-@(private="file") VIEW_SUN_DIRECTION :: 190
 
-// The registers of the primitive a pixel shader reads only to mark what is out of its bounds,
-// which the view never asks for here.
-@(private="file") PRIMITIVE_BOUNDS_CHECK :: [7]int{0,22,23,24,32,33,40}
+// The local vertex factory's parameters: no colour mask, two texture coordinates, vertex zero,
+// no skin before it, no lightmap and no flags.
+@(private="file",rodata)
+localvf_members:=[4]Member_Answer{
+    {"VertexFetch_Parameters","asfloat(int4(0, 2, 0, 0))"},
+    {"PreSkinBaseVertexIndex",""},{"LODLightmapDataIndex",""},{"Flags",""},
+}
+
+// The resources of the named buffers a program reads, by name: what answers a texture, a raw
+// buffer or a vertex stream, with %s the coordinate where it takes one.
+@(private="file",rodata)
+resource_answers:=[?]Member_Answer{
+    // The depth of the scene behind the surface, as the view's depth transform reads it.
+    {"SceneTextures.SceneDepthTexture","float4(e.scene_depth)"},
+    // The custom depth: nothing draws into it here, so it is as far as can be.
+    {"SceneTextures.CustomDepthTexture","float4(1e9)"},
+    // The fog the volume of the scene integrates, the volume of the lights near the view (two
+    // cascades), that of the bounced light and the noise that dithers them: empty.
+    {"Shared.Fog.IntegratedLightScattering","float4(0.0)"},
+    {"TranslucencyLightingVolume.TranslucencyLightingVolumeAmbientInner","float4(0.0)"},
+    {"TranslucencyLightingVolume.TranslucencyLightingVolumeAmbientOuter","float4(0.0)"},
+    {"TranslucencyLightingVolume.TranslucencyLightingVolumeDirectionalInner","float4(0.0)"},
+    {"TranslucencyLightingVolume.TranslucencyLightingVolumeDirectionalOuter","float4(0.0)"},
+    {"LumenTranslucencyLighting.TranslucencyGIVolumeHistory0","float4(0.0)"},
+    {"BlueNoise.ScalarTexture","float4(0.0)"},
+    {"BlueNoise.Vec2Texture","float4(0.0)"},
+    // How much the eye has adapted: the exposure is Mirai's, so one.
+    {"EyeAdaptationBuffer","float4(1.0)"},
+    // The light of the sky as spherical harmonics, by row.
+    {"SkyIrradianceEnvironmentMap","dx_sky(e,%s)"},
+    {"VertexFetch_TexCoordBuffer","dx_fetch_uv(e,%s)"},
+    {"VertexFetch_PositionBuffer","dx_fetch_position(e,%s)"},
+    {"VertexFetch_PreSkinPositionBuffer","dx_fetch_position(e,%s)"},
+    {"VertexFetch_PackedTangentsBuffer","dx_fetch_tangent(e,%s)"},
+    {"VertexFetch_ColorComponentsBuffer","dx_fetch_color(e,%s)"},
+}
+
+// What a pixel shader reads of the primitive only to mark what is out of its bounds, which the
+// view never asks for here: zero.
+@(private="file",rodata)
+primitive_members:=[?]Member_Answer{
+    {"Flags",""},{"InstanceSceneDataOffset",""},{"NumInstanceSceneDataEntries",""},{"SingleCaptureIndex",""},
+    {"InvNonUniformScale",""},{"ObjectBoundsX",""},{"ObjectBoundsY",""},{"ObjectBoundsZ",""},
+    {"ObjectWorldPositionHighAndRadius",""},{"ObjectWorldPositionLow",""},{"MinMaterialDisplacement",""},
+    {"LocalObjectBoundsMin",""},{"LocalObjectBoundsMax",""},
+    {"MaterialCacheDescriptor",""},{"NaniteRayTracingDataOffset",""},{"MaxWPOExtent",""},{"CustomStencilValueAndMask",""},
+}
+
+// Of the buffer of a vertex factory of particles a pixel shader reads which dynamic parameters
+// the emitter gives.
+@(private="file",rodata)
+particle_members:=[1]Member_Answer{{"MaterialParamValidMask","asfloat(dx_particle_mask(e))"}}
 
 // A vertex factory of particles: its vertex shader builds each particle from the buffers of
 // the simulation, which a surface program does not have; the pixel shader takes what the
@@ -106,31 +243,25 @@ Particle_Factory :: struct {
     texcoords:Interpolant,
     parameter:Interpolant, // its first dynamic parameter of four, each the next index
     vertex_color:Interpolant, // of the mesh a mesh particle draws; "" for sprites
-    mask_register:int, // of the factory's own buffer: which dynamic parameters the emitter gives
 }
 @(private="file")
 Interpolant :: struct {semantic:string,index:int}
 @(private="file")
 PARTICLE_FACTORIES :: [5]Particle_Factory{
-    {"NiagaraSpriteVF",{"TEXCOORD",0},{"TEXCOORD",1},{"PARTICLE_DYNAMIC_PARAM",0},{},11},
-    {"NiagaraRibbonVF",{"TEXCOORD",0},{"TEXCOORD",1},{"PARTICLE_DYNAMIC_PARAM",0},{},6},
-    {"NiagaraMeshVF",{"COLOR",1},{"TEXCOORD",0},{"COLOR",2},{"COLOR",0},25},
-    {"SpriteVF",{"TEXCOORD",2},{"TEXCOORD",3},{"PARTICLE_DYNAMIC_PARAM",0},{},-1},
-    {"MeshParticleVF",{"COLOR",1},{"TEXCOORD",0},{"COLOR",2},{"COLOR",0},-1},
+    {"NiagaraSpriteVF",{"TEXCOORD",0},{"TEXCOORD",1},{"PARTICLE_DYNAMIC_PARAM",0},{}},
+    {"NiagaraRibbonVF",{"TEXCOORD",0},{"TEXCOORD",1},{"PARTICLE_DYNAMIC_PARAM",0},{}},
+    {"NiagaraMeshVF",{"COLOR",1},{"TEXCOORD",0},{"COLOR",2},{"COLOR",0}},
+    {"SpriteVF",{"TEXCOORD",2},{"TEXCOORD",3},{"PARTICLE_DYNAMIC_PARAM",0},{}},
+    {"MeshParticleVF",{"COLOR",1},{"TEXCOORD",0},{"COLOR",2},{"COLOR",0}},
 }
 
 // The streams of a local vertex factory whose vertices a skin wrote: positions now and
 // before, then tangents at rest and now. A mesh that is not skinned has its own in them.
 @(private="file") SKIN_PASS_THROUGH :: "GPUSkinPassThroughVFLooseParameters"
 
-// Resources of those buffers, by their index in the layout.
+// Resources of the scene's buffer, by their index in its layout.
 @(private="file") SCENE_INSTANCE_DATA :: 3
 @(private="file") SCENE_PRIMITIVE_DATA :: 5
-@(private="file") LOCALVF_TEXCOORDS :: 0
-@(private="file") LOCALVF_POSITIONS :: 1
-@(private="file") LOCALVF_PRESKIN_POSITIONS :: 2
-@(private="file") LOCALVF_TANGENTS :: 3
-@(private="file") LOCALVF_COLORS :: 4
 
 @(private="file") PROGRAM_MAX_FIELDS :: 32
 @(private="file") PROGRAM_MAX_BYTES :: 256
@@ -139,7 +270,7 @@ PARTICLE_FACTORIES :: [5]Particle_Factory{
 Element :: struct {semantic:string,index,rows,base:int,integer,used:bool}
 
 @(private="file")
-Bind :: struct {kind,buffer:string,slot,resource:int}
+Bind :: struct {kind,buffer,name:string,slot,resource:int} // name: of the resource in its buffer's layout
 
 @(private="file")
 Stage :: struct {
@@ -147,6 +278,7 @@ Stage :: struct {
     buffers:[]string, // by constant buffer slot
     binds:[]Bind,
     registers:map[string][]int, // by buffer name: those read
+    members:map[string]map[int][]string, // by buffer name: the members of each register read
     in_size,out_size:int,
 }
 
@@ -160,7 +292,7 @@ json_int :: proc(v:json.Value,fallback:=-1) -> int {
 }
 
 @(private="file")
-stage_parse :: proc(v:json.Value,known:^[dynamic][2]string) -> (s:Stage,problem:string) {
+stage_parse :: proc(v:json.Value) -> (s:Stage,problem:string) {
     elements :: proc(v:json.Value) -> (out:[]Element,size:int) {
         arr,_:=json_arr(v)
         out=make([]Element,len(arr),context.temp_allocator)
@@ -189,6 +321,7 @@ stage_parse :: proc(v:json.Value,known:^[dynamic][2]string) -> (s:Stage,problem:
         s.buffers[i],layouts[i]=json_str(name),json_str(layout)
     }
     s.registers=make(map[string][]int,allocator=context.temp_allocator)
+    s.members=make(map[string]map[int][]string,allocator=context.temp_allocator)
     bindings,_:=json_get(v,"Bindings")
     b_arr,_:=json_arr(bindings)
     binds:=make([dynamic]Bind,context.temp_allocator)
@@ -197,8 +330,10 @@ stage_parse :: proc(v:json.Value,known:^[dynamic][2]string) -> (s:Stage,problem:
         buffer,_:=json_get(item,"Buffer")
         slot,_:=json_get(item,"Slot")
         resource,_:=json_get(item,"Resource")
-        b:=Bind{kind=json_str(kind),buffer=json_str(buffer),slot=json_int(slot),resource=json_int(resource)}
+        name,has_name:=json_get(item,"Name")
+        b:=Bind{kind=json_str(kind),buffer=json_str(buffer),name=json_str(name),slot=json_int(slot),resource=json_int(resource)}
         append(&binds,b)
+        named:=has_name
         if b.kind=="Constant_Buffer" {
             regs,_:=json_get(item,"Registers")
             r_arr,_:=json_arr(regs)
@@ -206,8 +341,31 @@ stage_parse :: proc(v:json.Value,known:^[dynamic][2]string) -> (s:Stage,problem:
             for r,i in r_arr {list[i]=json_int(r)}
             slice.sort(list)
             s.registers[b.buffer]=list
+            members_v,has_members:=json_get(item,"Members")
+            named=has_members
+            m_arr,_:=json_arr(members_v)
+            by_register:=make(map[int][]string,allocator=context.temp_allocator)
+            for m in m_arr {
+                reg_v,_:=json_get(m,"Register")
+                names_v,_:=json_get(m,"Names")
+                n_arr,_:=json_arr(names_v)
+                names:=make([]string,len(n_arr),context.temp_allocator)
+                for n,i in n_arr {names[i]=json_str(n)}
+                by_register[json_int(reg_v)]=names
+            }
+            s.members[b.buffer]=by_register
         }
-        // What the shader reads of an engine buffer must be of the layout answered here.
+        if !named&&b.kind!="Sampler" {
+            for nb in NAMED_BUFFERS {
+                if nb!=b.buffer {continue}
+                layout:=""
+                for name,i in s.buffers {
+                    if name==b.buffer {layout=layouts[i]}
+                }
+                return s,fmt.tprintf("its shaders read the uniform buffer %s (layout %s) without the names of its members: ue5parse's layout table has no layout of that hash",b.buffer,layout)
+            }
+        }
+        // What the shader reads of an unnamed engine buffer must be of the layout answered here.
         for layout in KNOWN_LAYOUTS {
             if layout[0]!=b.buffer {continue}
             for name,i in s.buffers {
@@ -215,9 +373,6 @@ stage_parse :: proc(v:json.Value,known:^[dynamic][2]string) -> (s:Stage,problem:
                     return s,fmt.tprintf("its shaders read the uniform buffer %s with the layout %s; this importer answers %s",name,layouts[i],layout[1])
                 }
             }
-            seen:=false
-            for k in known {seen||=k[0]==layout[0]}
-            if !seen {append(known,layout)}
         }
     }
     s.binds=binds[:]
@@ -270,6 +425,94 @@ call_args :: proc(text:string,open:int) -> (args:[]string,close:int) {
 @(private="file")
 literal :: proc(text:string) -> (int,bool) {
     return strconv.parse_int(strings.trim(text,"()"))
+}
+
+// A member's name as program.json gives it, without the components of the row it takes.
+@(private="file")
+member_split :: proc(name:string) -> (base,swizzle:string) {
+    dot:=strings.last_index_byte(name,'.')
+    if dot<0||dot<strings.last_index_byte(name,']')||dot==len(name)-1||len(name)-dot-1>4 {return name,""}
+    for c in name[dot+1:] {
+        if c!='x'&&c!='y'&&c!='z'&&c!='w' {return name,""}
+    }
+    return name[:dot],name[dot+1:]
+}
+
+// What answers a resource of a named buffer, by its name.
+@(private="file")
+resource_answer :: proc(b:Bind) -> (string,bool) {
+    if b.name=="" {return "",false}
+    for a in resource_answers {
+        if a.name==b.name {return a.value,true}
+    }
+    return "",false
+}
+
+// The function of a program that answers the registers of a named buffer by their members:
+// name(e, reg). quiet: a register none of whose members is answered is zero without a note.
+@(private="file")
+Members_Function :: struct {name:string,answers:[]Member_Answer,quiet:bool}
+
+@(private="file")
+members_function :: proc(buffer:string,factory:^Particle_Factory) -> Members_Function {
+    switch buffer {
+    case "View":return {"dx_view",view_members[:],false}
+    case "LocalVF":return {"dx_localvf",localvf_members[:],false}
+    case "Primitive":return {"dx_primitive_cb",primitive_members[:],false}
+    case TRANSLUCENT_PASS:return {"dx_translucent_pass",translucent_members[:],true}
+    }
+    if factory!=nil&&buffer==factory.name {return {"dx_factory",particle_members[:],false}}
+    return {}
+}
+
+// Writes the function that answers the registers of buffer the stages read, each the row its
+// members make, and notes the registers none of whose members is answered; nothing where no
+// stage reads the buffer.
+@(private="file")
+members_function_write :: proc(w:^strings.Builder,buffer:string,stages:[]^Stage,factory:^Particle_Factory,notes:^[dynamic]string) {
+    f:=members_function(buffer,factory)
+    read:=false
+    rows:=make(map[int][]string,allocator=context.temp_allocator)
+    for stage in stages {
+        read||=buffer in stage.registers
+        for r,names in stage.members[buffer] {rows[r]=names}
+    }
+    if !read {return}
+    registers:=make([dynamic]int,context.temp_allocator)
+    for r in rows {append(&registers,r)}
+    slice.sort(registers[:])
+    fmt.sbprintfln(w,"float4 %s(inout Dx_Env e, int reg) {{",f.name)
+    cases:=strings.builder_make(context.temp_allocator)
+    for r in registers {
+        whole:=""
+        parts:=strings.builder_make(context.temp_allocator)
+        answered:=false
+        for n in rows[r] {
+            base,swizzle:=member_split(n)
+            for a in f.answers {
+                if a.name!=base {continue}
+                answered=true
+                if a.value=="" {break}
+                if swizzle=="" {whole=a.value} else {fmt.sbprintf(&parts," r.%s = %s;",swizzle,a.value)}
+                break
+            }
+        }
+        if !answered&&!f.quiet {
+            what:=len(rows[r])>0 ? strings.join(rows[r],", ",context.temp_allocator) : fmt.tprintf("the register %d",r)
+            note_add(notes,fmt.tprintf("%s of %s",what,buffer))
+        }
+        switch {
+        case strings.builder_len(parts)>0:
+            fmt.sbprintfln(&cases,"    case %d: {{ float4 r = float4(0.0);%s return r; }}",r,strings.to_string(parts))
+        case whole!="":
+            fmt.sbprintfln(&cases,"    case %d: return %s;",r,whole)
+        }
+    }
+    if strings.builder_len(cases)==0 {
+        strings.write_string(w,"    return float4(0.0);\n}\n")
+        return
+    }
+    fmt.sbprintf(w,"    switch (reg) {{\n%s    default: return float4(0.0);\n    }}\n}}\n",strings.to_string(cases))
 }
 
 // One function with its dx_* calls as what answers them. feeds is the stage the outputs of
@@ -353,29 +596,12 @@ stage_rewrite :: proc(w:^strings.Builder,source:string,s:^Stage,feeds:^Stage,is_
                 reg,is_literal:=literal(args[2])
                 if !is_literal {return "a register of the material's uniform buffer read by a computed index"}
                 fmt.sbprintf(w,rw.written ? (integer ? "asint(DX_M%d)" : "DX_M%d") : (integer ? "asint(e.p.m%d)" : "e.p.m%d"),reg)
-            case "View":
-                fmt.sbprintf(w,integer ? "asint(dx_view(e,%s))" : "dx_view(e,%s)",args[2])
-            case "LocalVF":
-                fmt.sbprintf(w,integer ? "dx_localvf(%s)" : "asfloat(dx_localvf(%s))",args[2])
+            case "View","LocalVF","Primitive",TRANSLUCENT_PASS:
+                fmt.sbprintf(w,integer ? "asint(%s(e,%s))" : "%s(e,%s)",members_function(buffer,rw.factory).name,args[2])
             case "Scene":
                 // Of the scene only how instances index their data is read: one primitive, at zero.
                 strings.write_string(w,integer ? "int4(0)" : "float4(0.0)")
-            case TRANSLUCENT_PASS:
-                // The fog of the scene: none. The sky lights the surface.
-                reg,is_literal:=literal(args[2])
-                if is_literal&&reg==TRANSLUCENT_USE_SKY {
-                    strings.write_string(w,integer ? "int4(1, 0, 0, 0)" : "asfloat(int4(1, 0, 0, 0))")
-                } else {
-                    strings.write_string(w,integer ? "int4(0)" : "float4(0.0)")
-                }
             case TRANSLUCENT_SELF_SHADOW:
-                strings.write_string(w,integer ? "int4(0)" : "float4(0.0)")
-            case "Primitive":
-                reg,is_literal:=literal(args[2])
-                checks:=PRIMITIVE_BOUNDS_CHECK
-                known:=false
-                for c in checks {known||=is_literal&&c==reg}
-                if !known {note_add(notes,fmt.tprintf("the register %s of the primitive",args[2]))}
                 strings.write_string(w,integer ? "int4(0)" : "float4(0.0)")
             case:
                 switch {
@@ -393,10 +619,8 @@ stage_rewrite :: proc(w:^strings.Builder,source:string,s:^Stage,feeds:^Stage,is_
                         text:=fmt.tprintf("float4(%s, %s, %s, %s)",slang_float(value[0]),slang_float(value[1]),slang_float(value[2]),slang_float(value[3]))
                         fmt.sbprintf(w,integer ? "asint(%s)" : "%s",text)
                     }
-                case rw.factory!=nil&&buffer==rw.factory.name&&rw.factory.mask_register>=0:
-                    reg,is_literal:=literal(args[2])
-                    if !is_literal||reg!=rw.factory.mask_register {note_add(notes,fmt.tprintf("the register %s of %s",args[2],buffer))}
-                    strings.write_string(w,integer ? "int4(dx_particle_mask(e))" : "asfloat(int4(dx_particle_mask(e)))")
+                case rw.factory!=nil&&buffer==rw.factory.name:
+                    fmt.sbprintf(w,integer ? "asint(%s(e,%s))" : "%s(e,%s)",members_function(buffer,rw.factory).name,args[2])
                 case:
                     note_add(notes,fmt.tprintf("the uniform buffer %s",buffer))
                     strings.write_string(w,integer ? "int4(0)" : "float4(0.0)")
@@ -406,26 +630,16 @@ stage_rewrite :: proc(w:^strings.Builder,source:string,s:^Stage,feeds:^Stage,is_
             slot,_:=literal(args[1])
             b,_:=bind_find(s,{"Texture"},slot)
             k,bound:=textures[b.resource]
-            if b.buffer==TRANSLUCENT_PASS&&b.resource==TRANSLUCENT_SCENE_DEPTH {
-                // The depth of the scene behind the surface, as the view's depth transform reads it.
-                strings.write_string(w,"float4(e.scene_depth)")
+            if answer,named:=resource_answer(b);named&&!strings.contains(answer,"%s") {
+                strings.write_string(w,answer)
                 continue
             }
-            if b.buffer==TRANSLUCENT_PASS&&b.resource==TRANSLUCENT_FOG_VOLUME {
-                strings.write_string(w,"float4(0.0)")
-                continue
-            }
-            if b.buffer==TRANSLUCENT_PASS&&b.resource==TRANSLUCENT_CUSTOM_DEPTH {
-                strings.write_string(w,CUSTOM_DEPTH_FAR)
-                continue
-            }
-            volume,noise:=TRANSLUCENT_LIGHT_VOLUME,TRANSLUCENT_NOISE
-            if b.buffer==TRANSLUCENT_SELF_SHADOW||b.buffer==TRANSLUCENT_PASS&&(slice.contains(volume[:],b.resource)||slice.contains(noise[:],b.resource)||b.resource==TRANSLUCENT_BOUNCED_LIGHT) {
+            if b.buffer==TRANSLUCENT_SELF_SHADOW {
                 strings.write_string(w,"float4(0.0)")
                 continue
             }
             if b.buffer!="Material"||!bound {
-                note_add(notes,fmt.tprintf("the texture %d of %s",b.resource,b.buffer!="" ? b.buffer : "no uniform buffer"))
+                note_add(notes,fmt.tprintf("the texture %s of %s",b.name!="" ? b.name : fmt.tprintf("%d",b.resource),b.buffer!="" ? b.buffer : "no uniform buffer"))
                 strings.write_string(w,"float4(0.0)")
                 continue
             }
@@ -443,18 +657,16 @@ stage_rewrite :: proc(w:^strings.Builder,source:string,s:^Stage,feeds:^Stage,is_
             slot,_:=literal(args[1])
             b,_:=bind_find(s,{"Raw_Buffer"},slot)
             integer:=name=="dx_raw_i"
+            answer,named:=resource_answer(b)
             switch {
+            case named:
+                fmt.sbprintf(w,integer ? "asint(%s)" : "%s",fmt.tprintf(answer,args[2]) if strings.contains(answer,"%s") else answer)
             case b.buffer=="Scene"&&b.resource==SCENE_PRIMITIVE_DATA:
                 fmt.sbprintf(w,integer ? "asint(dx_primitive(e,%s))" : "dx_primitive(e,%s)",args[2])
             case b.buffer=="Scene"&&b.resource==SCENE_INSTANCE_DATA:
                 strings.write_string(w,integer ? "int4(0)" : "float4(0.0)")
-            case b.buffer=="View"&&b.resource==VIEW_SKY_IRRADIANCE:
-                fmt.sbprintf(w,integer ? "asint(dx_sky(e,%s))" : "dx_sky(e,%s)",args[2])
-            case b.buffer==TRANSLUCENT_PASS&&b.resource==TRANSLUCENT_EYE_ADAPTATION,b.buffer==OPAQUE_PASS&&b.resource==OPAQUE_EYE_ADAPTATION:
-                // How much the eye has adapted: the exposure is Mirai's, so one.
-                strings.write_string(w,integer ? "asint(float4(1.0))" : "float4(1.0)")
             case:
-                note_add(notes,fmt.tprintf("the buffer %d of %s",b.resource,b.buffer))
+                note_add(notes,fmt.tprintf("the buffer %s of %s",b.name!="" ? b.name : fmt.tprintf("%d",b.resource),b.buffer))
                 strings.write_string(w,integer ? "int4(0)" : "float4(0.0)")
             }
         case "dx_buffer","dx_buffer_i":
@@ -466,25 +678,20 @@ stage_rewrite :: proc(w:^strings.Builder,source:string,s:^Stage,feeds:^Stage,is_
                 continue
             }
             fetch:=""
-            switch b.buffer {
-            case "LocalVF":
+            if answer,named:=resource_answer(b);named&&strings.has_prefix(answer,"dx_fetch_") {
+                fetch=fmt.tprintf(answer,args[2])
+            } else if b.buffer==SKIN_PASS_THROUGH {
+                // Positions now and before, then tangents at rest and now.
                 switch b.resource {
-                case LOCALVF_TEXCOORDS:fetch="dx_fetch_uv"
-                case LOCALVF_POSITIONS,LOCALVF_PRESKIN_POSITIONS:fetch="dx_fetch_position"
-                case LOCALVF_TANGENTS:fetch="dx_fetch_tangent"
-                case LOCALVF_COLORS:fetch="dx_fetch_color"
-                }
-            case SKIN_PASS_THROUGH:
-                switch b.resource {
-                case 0,1:fetch="dx_fetch_position"
-                case 2,3:fetch="dx_fetch_tangent"
+                case 0,1:fetch=fmt.tprintf("dx_fetch_position(e,%s)",args[2])
+                case 2,3:fetch=fmt.tprintf("dx_fetch_tangent(e,%s)",args[2])
                 }
             }
             if fetch=="" {
-                note_add(notes,fmt.tprintf("the vertex stream %d of %s",b.resource,b.buffer))
+                note_add(notes,fmt.tprintf("the vertex stream %s of %s",b.name!="" ? b.name : fmt.tprintf("%d",b.resource),b.buffer))
                 strings.write_string(w,"(D4)0")
             } else {
-                fmt.sbprintf(w,"%s(e,%s)",fetch,args[2])
+                strings.write_string(w,fetch)
             }
         case "dx_discard":
             strings.write_string(w,"e.discarded=true")
@@ -662,48 +869,6 @@ void dx_env_fill(inout Dx_Env e, Mirai_Surface_Context ctx) {
     for (int i = 0; i < DX_PIXEL_OUTPUTS; i++) e.pout[i] = d_c(0.0);
 }
 
-// The view's uniform buffer, by register. The world it speaks of is the render's: no
-// translation, no tile. The camera is toward the eye, as far as the point is deep. The
-// point's place in the image and its place in the
-// world are tied by SVPositionToTranslatedWorld (44 to 47), which here takes the pixel of
-// the point to the point with the derivatives of the surface.
-float4 dx_view(inout Dx_Env e, int reg) {
-    switch (reg) {
-    case 44: return float4(e.position_dx, 0.0);
-    case 45: return float4(e.position_dy, 0.0);
-    case 46: return float4(0.0);
-    case 47: return float4(e.position - e.position_dx * e.pixel.x - e.position_dy * e.pixel.y, 1.0);
-    // CameraViewToTranslatedWorld: the right, the up and the front of the camera, and where it is.
-    case 24: return float4(normalize(e.position_dx), 0.0);
-    case 25: return float4(-normalize(e.position_dy), 0.0);
-    case 26: return float4(-e.eye, 0.0);
-    case 27: return float4(e.position + e.eye * e.depth, 1.0);
-    case 31: return float4(0.0, 0.0, 10.0, 0.0);                      // ViewToClip, its last row: a perspective
-    case 77: return float4(-e.eye, 0.0);                              // ViewForward
-    case 82: return float4(1.0, 0.0, 0.0, 1e30);                      // InvDeviceZToWorldZTransform: a device depth is the depth
-    case 83: return float4(0.5, -0.5, 0.5, 0.5);                      // ScreenPositionScaleBias
-    case 126: return float4(e.position + e.eye * e.depth, 0.0);    // RelativeWorldCameraOriginTO
-    case 84: return float4(e.position + e.eye * e.depth, 0.0);     // ViewOriginLow
-    case 85: return float4(e.position + e.eye * e.depth, 0.0);     // TranslatedWorldCameraOrigin
-    case 87: return float4(e.position + e.eye * e.depth, 0.0);     // WorldViewOriginLow
-    case 156: return float4(e.image, 1.0 / max(e.image, float2(1.0))); // ViewSizeAndInvSize
-    case 159: return float4(e.image, 1.0 / max(e.image, float2(1.0))); // BufferSizeAndInvSize
-    case 163: return float4(asfloat(1), 1.0, 1.0, 1.0);               // samples, depth thickness, PreExposure and its inverse
-    case 181: return float4(0.0, 1.0, 0.0, 0.0);                      // TemporalAAParams: the first of one sample, no jitter
-    case 216: return float4(1.0, 1.0, 1.0, 0.0);                      // SkyLightColor
-    case 164: return float4(0.0, 0.0, 0.0, 1.0);                      // DiffuseOverrideParameter: add, times
-    case 165: return float4(0.0, 0.0, 0.0, 1.0);                      // SpecularOverrideParameter
-    case 166: return float4(0.0, 0.0, 0.0, 1.0);                      // NormalOverrideParameter
-    case 167: return float4(0.0, 1.0, 0.0, 1.0);                      // roughness and occlusion overrides: add, times
-    case 168: return float4(e.time, e.time, 0.0, 0.0);                // previous times, OutOfBoundsMask
-    case 169: return float4(0.0, 0.0, 0.0, 1.0);                      // camera movement, CullingSign
-    case 170: return float4(10.0, 0.0, e.time, e.time);               // NearPlane, OrthoFarPlane, GameTime, RealTime
-    case 171: return float4(1.0 / 60.0, 0.0, 1.0, 0.0);               // DeltaTime, mip bias, derivative multiply, Random
-    case 361: return float4(0.0, 0.0, 1e30, 0.0);                     // MaterialMaxEmissiveValue in z
-    default: return float4(0.0);
-    }
-}
-
 // The light of the sky as spherical harmonics, by row: even, white times e.sky.
 float4 dx_sky(inout Dx_Env e, int row) { return row >= 0 && row < 3 ? float4(0.0, 0.0, 0.0, e.sky) : float4(0.0); }
 
@@ -736,8 +901,6 @@ float4 dx_primitive(inout Dx_Env e, int row) {
     }
 }
 
-// The local vertex factory's parameters: no colour mask, two texture coordinates, vertex zero.
-int4 dx_localvf(int reg) { return reg == 0 ? int4(0, 2, 0, 0) : int4(0); }
 // Which components of the four dynamic parameters the emitter of the particle gives: four bits each.
 int dx_particle_mask(inout Dx_Env e) {
     int mask = 0;
@@ -798,10 +961,9 @@ cooked_shader_program :: proc(description,pixel,vertex:string,allocator:=context
     }
     pixel_v,_:=json_get(root,"Pixel")
     vertex_v,_:=json_get(root,"Vertex")
-    known:=make([dynamic][2]string,context.temp_allocator)
-    ps,ps_problem:=stage_parse(pixel_v,&known)
+    ps,ps_problem:=stage_parse(pixel_v)
     if ps_problem!="" {return {},Error{"program",ps_problem}}
-    vs,vs_problem:=stage_parse(vertex_v,&known)
+    vs,vs_problem:=stage_parse(vertex_v)
     if vs_problem!="" {return {},Error{"program",vs_problem}}
     if ps.in_size==0||ps.out_size==0 {return {},Error{"program","the pixel shader has no inputs or no outputs"}}
 
@@ -909,6 +1071,8 @@ cooked_shader_program :: proc(description,pixel,vertex:string,allocator:=context
     fmt.sbprintfln(&w,"static const int DX_PIXEL_INPUTS = %d;",ps.in_size)
     fmt.sbprintfln(&w,"static const int DX_PIXEL_OUTPUTS = %d;",ps.out_size)
     strings.write_string(&w,PROGRAM_PRELUDE)
+    for buffer in ([]string{"View","LocalVF","Primitive",TRANSLUCENT_PASS}) {members_function_write(&w,buffer,stages[:],factory,&notes)}
+    if factory!=nil {members_function_write(&w,factory.name,stages[:],factory,&notes)}
     // The vertex function of a mesh runs at the pixel; that of particles is not run at all.
     if rw.factory==nil {
         if problem:=stage_rewrite(&w,vertex,&vs,&ps,true,&rw);problem!="" {
@@ -1076,17 +1240,14 @@ cooked_shader_program :: proc(description,pixel,vertex:string,allocator:=context
             p.parameters[len(slots)+i]={name=fmt.aprintf("m%d",r,allocator=allocator),value=register_value(ub,r)}
         }
     }
-    // View registers the shaders read that dx_view does not answer.
-    // (4 to 7, 76, 261, 262, 267 and 362 place the fog volume, which is off: zero. 259 and 280
-    // say whether subsurface scattering runs after the pass: it does not. 190 is the direction
-    // of the sun, which a program does not know: zero, and what the material lights by it is off.)
-    // 177 to 180 place the volume of the lights near the view, which is empty: zero.
-    answered:=[?]int{4,5,6,7,24,25,26,27,31,177,178,179,180,181,VIEW_SUN_DIRECTION,VIEW_SKY_COLOR,259,280,44,45,46,47,76,77,82,83,84,85,87,125,126,128,148,155,156,159,163,164,165,166,167,168,169,170,171,172,173,174,212,261,262,267,361,362}
+    // What the material lights by what a program is not told: the sun, and each light of the sky.
     for stage in stages {
-        for r in stage.registers["View"] {
-            if !slice.contains(answered[:],r) {note_add(&notes,fmt.tprintf("the register %d of the view",r))}
-            if r==VIEW_SUN_DIRECTION {note_add(&limits,"what the material lights by the direction of the sun: off")}
-            if r==VIEW_SKY_COLOR {note_add(&limits,LIMIT_EVEN_SKY)}
+        for _,names in stage.members["View"] {
+            for n in names {
+                base,_:=member_split(n)
+                if base==VIEW_SUN_DIRECTION {note_add(&limits,"what the material lights by the direction of the sun: off")}
+                if base==VIEW_SKY_COLOR {note_add(&limits,LIMIT_EVEN_SKY)}
+            }
         }
     }
     p.notes=make([]string,len(notes),allocator)
