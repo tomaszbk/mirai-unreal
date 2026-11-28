@@ -49,12 +49,35 @@ SMR_Layout :: enum u8 {
     Fortnite_SRM_Green, // R = Specular, G = Roughness, B = Metallic (SwizzleRoughnessToGreen = true)
 }
 
+// What the refraction of a material says (ue5parse "Refraction"), given only
+// when its Refraction input is connected or it says it distorts.
+Cooked_Refraction :: struct {
+    given:bool,
+    connected:bool,       // its Refraction input is connected
+    uses_distortion:bool, // bUsesDistortion
+    method:string,        // ERefractionMode without its type: "RM_IndexOfRefraction"; "" when not given
+    depth_bias:f32,       // RefractionDepthBias, centimetres
+}
+
+// The motion vectors between the frames of a flipbook the material samples
+// (ue5parse "FlipbookMotion").
+Cooked_Flipbook_Motion :: struct {
+    parameter:string,       // the texture parameter that gives them
+    texture:string,         // of the game, by path; "" for none
+    scale_parameter:string, // the scalar parameter that gives scale
+    scale:f32,              // tiles the full value moves a texel
+    scaled:bool,            // the material gives scale
+}
+
 Cooked_Material :: struct {
     name:string,
     path:string,
     parent:string,
     blend_mode:string,
     shading_model:string,
+    translucency_lighting:string, // ETranslucencyLightingMode without its type: "TLM_SurfacePerPixelLighting"; "" when not given
+    refraction:Cooked_Refraction,
+    flipbook_motion:Cooked_Flipbook_Motion,
     archetype:Material_Archetype,
     smr_layout:SMR_Layout,
     // Channel (0=R..3=A) of the source mask texture holding masked opacity cut-out.
@@ -83,6 +106,11 @@ cooked_material_destroy :: proc(m:^Cooked_Material,allocator:=context.allocator)
     delete(m.parent,allocator)
     delete(m.blend_mode,allocator)
     delete(m.shading_model,allocator)
+    delete(m.translucency_lighting,allocator)
+    delete(m.refraction.method,allocator)
+    delete(m.flipbook_motion.parameter,allocator)
+    delete(m.flipbook_motion.texture,allocator)
+    delete(m.flipbook_motion.scale_parameter,allocator)
     delete(m.program_name,allocator)
     delete(m.program_source,allocator)
     delete(m.program_parameters,allocator)
@@ -210,6 +238,21 @@ cooked_material_parse :: proc(json_text:string,allocator:=context.allocator) -> 
     case "BLEND_Translucent","Translucent","BLEND_AlphaComposite","AlphaComposite",
          "BLEND_TranslucentColoredTransmittance","BLEND_Modulate","Modulate","BLEND_AlphaHoldout":
         m.info.alpha_mode=.Blend
+    }
+
+    m.translucency_lighting=strings.clone(short_enum(prop_str(obj,mat_sub,"TranslucencyLightingMode","")),allocator)
+    if r,has:=json_obj(obj["Refraction"]);has {
+        m.refraction={given=true,connected=json_bool(r["Connected"]),uses_distortion=json_bool(r["UsesDistortion"]),
+            method=strings.clone(short_enum(json_str(r["Method"])),allocator)}
+        if bias,ok:=json_f32(r["DepthBias"]);ok {m.refraction.depth_bias=bias}
+    }
+    if f,has:=json_obj(obj["FlipbookMotion"]);has {
+        motion:=&m.flipbook_motion
+        motion.parameter=strings.clone(json_str(f["Parameter"]),allocator)
+        motion.texture=strings.clone(json_str(f["Texture"]),allocator)
+        motion.scale_parameter=strings.clone(json_str(f["ScaleParameter"]),allocator)
+        motion.scale=1
+        if scale,ok:=json_f32(f["Scale"]);ok && scale>=0 {motion.scale,motion.scaled=scale,true}
     }
 
     // Collect parameters (supports Scalars/Vectors/Textures/StaticSwitches AND lowercase sidecar aliases).
@@ -413,6 +456,20 @@ cooked_material_parse :: proc(json_text:string,allocator:=context.allocator) -> 
         m.info.opacity=1
     }
 
+    // A blended layer lit through a volume of light has no highlight: only one
+    // shaded per pixel reflects. Through a volume without its direction it gets
+    // the same light whichever way it faces: a card that lets half of what it
+    // scatters through, which shows the light behind it.
+    if m.translucency_lighting!="" && asset.alpha_blended(m.info.alpha_mode) && !m.info.unlit {
+        thin:=shading=="MSM_ThinTranslucent" || shading=="ThinTranslucent"
+        if m.translucency_lighting!="TLM_SurfacePerPixelLighting" && !thin {m.info.specular_factor=0}
+        around:=m.translucency_lighting=="TLM_VolumetricNonDirectional" || m.translucency_lighting=="TLM_VolumetricPerVertexNonDirectional"
+        if around && m.info.diffuse_transmission.weight==0 {
+            c:=m.info.base_color
+            m.info.diffuse_transmission={weight=0.5,color={clamp(c.x,0,1),clamp(c.y,0,1),clamp(c.z,0,1)}}
+        }
+    }
+
     // Classify cooked texture parameter names onto Mirai Material_Map_Kind slots.
     // On opaque materials, Fortnite multi-channel MasksTexture (AO/Cavity/SSS) belongs
     // only to the Surface program's t_masks slot, not to Mirai's alpha-cutout maps.mask.
@@ -446,6 +503,14 @@ cooked_material_parse :: proc(json_text:string,allocator:=context.allocator) -> 
     arch:=cooked_material_detect_archetype(explicit_arch,&m)
     cooked_material_apply_archetype(&m,arch,allocator)
     return m,nil
+}
+
+// Whether a material shifts what is behind it: a blended one whose
+// Refraction input is connected, or that says it distorts, with a refraction
+// method other than None.
+cooked_material_distorts :: proc(m:^Cooked_Material) -> bool {
+    r:=m.refraction
+    return r.given && (r.connected || r.uses_distortion) && r.method!="RM_None" && asset.alpha_blended(m.info.alpha_mode)
 }
 
 // Serializes a Cooked_Material's native v6 Material_Info + program parameters

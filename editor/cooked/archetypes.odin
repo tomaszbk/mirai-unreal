@@ -1,17 +1,18 @@
 package cooked
 
 import "core:fmt"
+import "core:math"
 import "core:mem"
 import "core:strings"
 import "mirai:asset"
 import "mirai:std/base"
 
-// 6 Native Mirai Cooked Material Archetype Templates (`//! mirai surface`):
+// 6 Native Mirai Cooked Material Archetypes, each a `//! mirai surface` program but Stylized:
 //   1. Standard_SMR   - PBR .mat v6 with ORM/SMR, M.R AO, M.G cavity, M.B subsurface, +Y normals
 //   2. Foliage_3Color - Two-sided masked .mat v6 + Material_Diffuse_Transmission + 3-color gradient,
 //                       1.5x backface boost, MasksTexture.R alpha, IsFlowers/IsFlowerV2 blend
 //   3. Layered_UV1    - Up to 6 material layers (Diffuse/Normal/ORM) selected by UV1.u
-//   4. Toon           - Cel-shaded diffuse ramp + crisp specular band
+//   4. Stylized       - Mirai's stylized layer from the cel ramp; its maps need no program
 //   5. Glass          - Refractive/translucent .mat v6 glass with Fresnel & tint
 //   6. Skin_SSS       - OpenPBR Material_Subsurface .mat v6 driven by M.B, roughness bounds & cavity
 
@@ -19,7 +20,7 @@ Material_Archetype :: enum u8 {
     Standard_SMR,
     Foliage_3Color,
     Layered_UV1,
-    Toon,
+    Stylized,
     Glass,
     Skin_SSS,
 }
@@ -40,7 +41,7 @@ cooked_material_detect_archetype :: proc(explicit:string,m:^Cooked_Material) -> 
         case "layered","layered_uv1","building","multi_layer":
             return .Layered_UV1
         case "toon","cel","stylized":
-            return .Toon
+            return .Stylized
         case "glass","translucent","refraction","crystal":
             return .Glass
         case "skin","skin_sss","subsurface","sss","eye","hair":
@@ -57,9 +58,10 @@ cooked_material_detect_archetype :: proc(explicit:string,m:^Cooked_Material) -> 
         return .Foliage_3Color
     }
     if has_layered_uv1_textures(m.textures) {return .Layered_UV1}
-    if has_switch_any(m.switches,{"UseToon","ToonShading","CelShading","IsToon"}) ||
-       strings.contains(strings.to_lower(m.name,context.temp_allocator),"toon") {
-        return .Toon
+    // An unlit material takes no light, so a stylized layer would change nothing.
+    if !m.info.unlit && (has_switch_any(m.switches,{"UseToon","ToonShading","CelShading","IsToon"}) ||
+       strings.contains(strings.to_lower(m.name,context.temp_allocator),"toon")) {
+        return .Stylized
     }
     if shading=="MSM_ThinTranslucent" || shading=="ThinTranslucent" ||
        (m.info.alpha_mode==.Blend && !m.info.unlit &&
@@ -213,25 +215,17 @@ cooked_material_apply_archetype :: proc(m:^Cooked_Material,archetype:Material_Ar
         m.program_source=emit_layered_uv1_slang(prog_name,allocator)
         asset.text_set(m.info.program[:],prog_name)
 
-    case .Toon:
-        prog_name:=archetype_program_name("Cooked_Toon",m.name,allocator)
-        if m.info.subsurface.weight>0 && m.info.diffuse_transmission.weight>0 {m.info.diffuse_transmission={}}
-        shadow_col:=[3]f32{m.info.base_color.x*0.45,m.info.base_color.y*0.45,m.info.base_color.z*0.55}
-        if v,ok:=find_vec_any(m.vectors,{"ShadowColor","ShadowTint","Color3_Shadows","ToonShadowColor"});ok {shadow_col=clamp_rgb(v.xyz)}
-        steps:f32=3
-        if s,ok:=find_scalar_any(m.scalars,{"ToonSteps","RampSteps","CelBands"});ok && s>=1 {steps=clamp(s,1,8)}
-        spec_thresh:f32=0.65
-        if s,ok:=find_scalar_any(m.scalars,{"SpecThreshold","SpecularBand"});ok {spec_thresh=clamp(s,0.05,0.99)}
-        add_tex(&params,&ptexs,"t_diffuse",diff_path,allocator)
-        add_tex(&params,&ptexs,"t_normal",norm_path,allocator)
-        add_tex(&params,&ptexs,"t_orm",orm_path,allocator)
-        add_vec4(&params,"base_tint",{m.info.base_color.x,m.info.base_color.y,m.info.base_color.z,steps})
-        add_vec4(&params,"shadow_tint",{shadow_col.x,shadow_col.y,shadow_col.z,spec_thresh})
-        add_vec4(&params,"rim_params",{r_min,r_max,0.0,smr_mode})
-        append(&notes,strings.clone("toon view-dependent rim is omitted: Mirai surface programs do not see the camera",allocator))
-        m.program_name=prog_name
-        m.program_source=emit_toon_slang(prog_name,allocator)
-        asset.text_set(m.info.program[:],prog_name)
+    case .Stylized:
+        // The stylized layer goes with no other; base color, alpha and normal come from the maps.
+        m.info.coat.weight,m.info.fuzz.weight,m.info.anisotropy.amount=0,0,0
+        m.info.subsurface,m.info.diffuse_transmission={},{}
+        m.info.stylized=stylized_from_ramp(m)
+        if bands,ok:=find_scalar_any(m.scalars,CEL_BANDS);ok && bands>2 {
+            append(&notes,fmt.aprintf("the cel ramp of %v bands is one terminator %.2f wide",bands,m.info.stylized.softness,allocator=allocator))
+        }
+        if _,ok:=find_scalar_any(m.scalars,{"SpecThreshold","SpecularBand"});ok {
+            append(&notes,strings.clone("the toon specular band is not imported: a stylized surface has no shine",allocator))
+        }
 
     case .Glass:
         prog_name:=archetype_program_name("Cooked_Glass",m.name,allocator)
@@ -479,58 +473,6 @@ emit_layered_uv1_slang :: proc(name:string,allocator:mem.Allocator) -> string {
 }
 
 @(private="file")
-emit_toon_slang :: proc(name:string,allocator:mem.Allocator) -> string {
-    b:=strings.builder_make(allocator)
-    fmt.sbprintf(&b,"//! mirai surface %s\n",name)
-    strings.write_string(&b,`//! parameter t_diffuse {"kind":"texture","srgb":true,"normal":false}
-//! parameter t_normal {"kind":"texture","srgb":false,"normal":true}
-//! parameter t_orm {"kind":"texture","srgb":false,"normal":false}
-//! parameter base_tint {"default":[1,1,1,3]}
-//! parameter shadow_tint {"default":[0.45,0.45,0.55,0.65]}
-//! parameter rim_params {"default":[0,1,0.35,0.12]}
-`)
-    fmt.sbprintf(&b,"namespace %s {{\n",name)
-    strings.write_string(&b,`struct Parameters {
-    uint t_diffuse;
-    uint t_normal;
-    uint t_orm;
-    float4 base_tint;
-    float4 shadow_tint;
-    float4 rim_params;
-};
-`)
-    strings.write_string(&b,NORMAL_HELPER)
-    strings.write_string(&b,`Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
-    Mirai_Surface s = mirai_surface_default(ctx);
-    Mirai_Dual2 uv = mirai_uv0(ctx);
-    float4 diff = p.t_diffuse != 0xffffffffu ? mirai_sample_texture(ctx, p.t_diffuse, uv) : float4(1.0);
-    float orm_ao = 1.0, orm_spec = 0.5, orm_rough = 0.4, orm_metal = 0.0;
-    if (p.t_orm != 0xffffffffu) {
-        cooked_unpack_smr(mirai_sample_texture(ctx, p.t_orm, uv), p.rim_params.w, orm_ao, orm_spec, orm_rough, orm_metal);
-    }
-    float3 n = cooked_normal_gl(ctx, p.t_normal, uv, 1.0);
-    // Cel-shaded diffuse ramp quantized into discrete bands over surface elevation/AO.
-    float shade = saturate((n.y * 0.5 + 0.5) * orm_ao);
-    float steps = max(floor(p.base_tint.a + 0.5), 1.0);
-    float band = floor(shade * steps + 0.5) / steps;
-    float3 lit_col = diff.rgb * p.base_tint.rgb;
-    float3 cel = lerp(lit_col * p.shadow_tint.rgb, lit_col, band);
-    // Crisp specular band via step threshold.
-    float spec_band = step(p.shadow_tint.a, 1.0 - orm_rough);
-    s.base_color = saturate(cel);
-    s.normal = n;
-    s.roughness = saturate(lerp(lerp(p.rim_params.x, p.rim_params.y, orm_rough), 0.12, spec_band));
-    s.metallic = saturate(orm_metal);
-    s.specular_factor = lerp(0.25, 1.0, spec_band);
-    s.occlusion = saturate(orm_ao);
-    return s;
-}
-}
-`)
-    return strings.to_string(b)
-}
-
-@(private="file")
 emit_glass_slang :: proc(name:string,allocator:mem.Allocator) -> string {
     b:=strings.builder_make(allocator)
     fmt.sbprintf(&b,"//! mirai surface %s\n",name)
@@ -649,6 +591,37 @@ detect_smr_layout :: proc(m:^Cooked_Material) -> SMR_Layout {
     }
     if is_srm_name {return .Fortnite_SRM_Green}
     return .Fortnite_SMR
+}
+
+@(private)
+STYLIZED_HARD_EDGE :: f32(0.05)
+@(private)
+STYLIZED_LAMBERT_BANDS :: f32(10)
+@(private="file")
+CEL_BANDS :: []string{"ToonSteps","RampSteps","CelBands"}
+
+// The stylized layer of a cel material. Its softness is a softness or smoothness of the ramp as
+// it is, a sharpness as its complement, or from a count of bands: 2 have one hard edge, 10 or
+// more read as Lambert's falloff, (bands-2)/8 between; without them the edge is hard. Its shade
+// is a shadow tint as it is, or a shadow color over the base color. A value that is not finite
+// keeps the default.
+@(private)
+stylized_from_ramp :: proc(m:^Cooked_Material) -> (st:asset.Material_Stylized) {
+    finite :: proc(x:f32) -> bool {return !math.is_nan(x) && !math.is_inf(x)}
+    st={enabled=true,softness=STYLIZED_HARD_EDGE,shade={1,1,1}}
+    if soft,ok:=find_scalar_any(m.scalars,{"ToonSoftness","RampSoftness","RampSmoothness","ShadowSoftness","ShadowSmoothness"});ok && finite(soft) {
+        st.softness=clamp(soft,0,1)
+    } else if sharp,sok:=find_scalar_any(m.scalars,{"ToonSharpness","RampSharpness","ShadowSharpness"});sok && finite(sharp) {
+        st.softness=1-clamp(sharp,0,1)
+    } else if bands,bok:=find_scalar_any(m.scalars,CEL_BANDS);bok && finite(bands) && bands>=1 {
+        st.softness=clamp((bands-2)/(STYLIZED_LAMBERT_BANDS-2),STYLIZED_HARD_EDGE,1)
+    }
+    if tint,ok:=find_vec_any(m.vectors,{"ShadowTint","ShadeTint"});ok {
+        for c in 0..<3 {if finite(tint[c]) {st.shade[c]=clamp(tint[c],0,1)}}
+    } else if color,cok:=find_vec_any(m.vectors,{"ShadowColor","ToonShadowColor"});cok {
+        for c in 0..<3 {if finite(color[c]) {st.shade[c]=clamp(color[c]/max(m.info.base_color[c],1e-4),0,1)}}
+    }
+    return
 }
 
 @(private="file")

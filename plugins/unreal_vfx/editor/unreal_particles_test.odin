@@ -1,7 +1,8 @@
 package unreal_vfx_editor
 
+import "core:strings"
 import "core:testing"
-import fixture "project:plugins/unreal/editor/fixture/files"
+import fx "project:plugins/unreal/editor/material/fixture"
 import "project:plugins/unreal/editor/level"
 import unreal "project:plugins/unreal/editor/package"
 import "plugins:vfx/runtime/effect"
@@ -41,32 +42,154 @@ unreal_colors_above_one_go_to_the_intensity :: proc(t:^testing.T) {
     testing.expect(t,effect.particle_validate({info=info}).message=="")
 }
 
-// BlendMode maps Additive, Modulate and Translucent to Additive, Multiply and Alpha.
+// How a material of a test gives its refraction.
+@(private)
+Look_Refraction :: enum u8 {None,Constant,Expression,Parameter}
+
+// A material of a test: what it says of how it blends, is lit and refracts,
+// and the parameters of the motion vectors of its flipbook.
+@(private)
+Look_Material :: struct {
+    mode,shading,method:string, // BlendMode, ShadingModel and RefractionMethod; "" not saved
+    refraction:Look_Refraction,
+    value:f32,                  // of the refraction
+    distorts:bool,              // bUsesDistortion
+    motion:string,              // the package of the texture of its motion vectors; "" none
+    strength:f32,               // of its motion vectors; 0: no parameter gives it
+}
+
+// The package of a material of a test, named path, its object name; its
+// refraction parameter is "Refract".
+@(private)
+look_material :: proc(path,name:string,m:Look_Material) -> []u8 {
+    p:=fx.package_make()
+    master:=fx.export(&p,fx.class(&p,"/Script/Engine","Material"),0,name,nil)
+    expression :: proc(p:^fx.Package,master:i32,class,name:string,w:^fx.Writer) -> i32 {
+        return fx.export(p,fx.class(p,"/Script/Engine",strings.concatenate({"MaterialExpression",class},context.temp_allocator)),master,name,fx.finish(w))
+    }
+    w:=fx.writer(&p)
+    if m.mode!="" {fx.enum_put(&w,"BlendMode","EBlendMode",m.mode)}
+    if m.shading!="" {fx.enum_put(&w,"ShadingModel","EMaterialShadingModel",m.shading)}
+    if m.method!="" {fx.enum_put(&w,"RefractionMethod","ERefractionMode",m.method)}
+    if m.distorts {fx.bool_put(&w,"bUsesDistortion",true)}
+    switch m.refraction {
+    case .None:
+    case .Constant:
+        fx.input_put(&w,"Refraction","ScalarMaterialInput",{use_constant=true,constant={m.value,0,0,0}})
+    case .Expression:
+        e:=fx.writer(&p)
+        fx.float_put(&e,"R",m.value)
+        fx.input_put(&w,"Refraction","ScalarMaterialInput",{expression=expression(&p,master,"Constant","Refract",&e)})
+    case .Parameter:
+        e:=fx.writer(&p)
+        fx.name_property_put(&e,"ParameterName","Refract")
+        fx.float_put(&e,"DefaultValue",m.value)
+        fx.input_put(&w,"Refraction","ScalarMaterialInput",{expression=expression(&p,master,"ScalarParameter","Refract",&e)})
+    }
+    if m.motion!="" {
+        e:=fx.writer(&p)
+        fx.name_property_put(&e,"ParameterName","Flipbook_MotionVectors")
+        fx.object_put(&e,"Texture",fx.external(&p,m.motion,"/Script/Engine","Texture2D",m.motion[strings.last_index_byte(m.motion,'/')+1:]))
+        expression(&p,master,"TextureSampleParameter2D","Flipbook_MotionVectors",&e)
+    }
+    if m.strength>0 {
+        e:=fx.writer(&p)
+        fx.name_property_put(&e,"ParameterName","Motion Vector Strength")
+        fx.float_put(&e,"DefaultValue",m.strength)
+        expression(&p,master,"ScalarParameter","Motion Vector Strength",&e)
+    }
+    p.exports[0].data=fx.finish(&w)
+    return fx.package_bytes(&p,path)
+}
+
+// An instance of /Game/FX/M_Look that makes it translucent and gives its
+// parameters Refract and Motion Vector Strength values.
+@(private="file")
+look_instance :: proc(refract,strength:f32) -> []u8 {
+    p:=fx.package_make()
+    w:=fx.writer(&p)
+    fx.object_put(&w,"Parent",fx.external(&p,"/Game/FX/M_Look","/Script/Engine","Material","M_Look"))
+    values:=make([dynamic][]u8,context.temp_allocator)
+    for each in ([2]struct{name:string,value:f32}{{"Refract",refract},{"Motion Vector Strength",strength}}) {
+        info:=fx.writer(&p)
+        fx.name_property_put(&info,"Name",each.name)
+        fx.enum_put(&info,"Association","EMaterialParameterAssociation","GlobalParameter")
+        fx.int_put(&info,"Index",-1)
+        value:=fx.writer(&p)
+        fx.struct_put(&value,"ParameterInfo","MaterialParameterInfo",fx.end(&info))
+        fx.float_put(&value,"ParameterValue",each.value)
+        append(&values,fx.end(&value))
+    }
+    fx.structs_put(&w,"ScalarParameterValues","ScalarParameterValue",values[:])
+    overrides:=fx.writer(&p)
+    fx.bool_put(&overrides,"bOverride_BlendMode",true)
+    fx.enum_put(&overrides,"BlendMode","EBlendMode","BLEND_Translucent")
+    fx.struct_put(&w,"BasePropertyOverrides","MaterialInstanceBasePropertyOverrides",fx.end(&overrides))
+    fx.export(&p,fx.class(&p,"/Script/Engine","MaterialInstanceConstant"),0,"MI_Look",fx.finish(&w))
+    return fx.package_bytes(&p,"/Game/FX/MI_Look")
+}
+
+// A material blends as its BlendMode says (Additive, Modulate and Translucent
+// as Additive, Multiply and Alpha) and is lit but Unlit, the closest instance
+// that overrides them first. A translucent one whose Refraction is connected,
+// or that says it distorts, distorts unless its method is None: by its
+// refraction above one when a constant or a parameter gives it, else by
+// Mirai's default; a refraction of one shifts nothing. The parameters of its
+// chain give the motion vectors of its flipbook and their strength.
 @(test)
-material_look_maps_additive_and_modulate_blends :: proc(t:^testing.T) {
-    Case :: struct {mode,shading:string,want:effect.Particle_Blend,lit:bool}
+material_look_reads_blend_light_refraction_and_motion :: proc(t:^testing.T) {
+    Case :: struct {
+        name:string,
+        m:Look_Material,
+        instance:bool, // looked at through look_instance(1.3, 0.05)
+        blend:effect.Particle_Blend,
+        lit:bool,
+        distortion:f32,
+        motion:bool,
+        scale:f32,
+        scaled:bool,
+    }
+    DEFAULT :: effect.PARTICLE_DEFAULTS.distortion
+    MOTION :: "/Game/FX/T_MV"
     cases:=[?]Case{
-        {"BLEND_Additive","MSM_Unlit",.Additive,false},
-        {"BLEND_Modulate","MSM_Unlit",.Multiply,false},
-        {"BLEND_Translucent","MSM_DefaultLit",.Alpha,true},
+        {name="additive",m={mode="BLEND_Additive",shading="MSM_Unlit"},blend=.Additive,distortion=DEFAULT,scale=1},
+        {name="modulate",m={mode="BLEND_Modulate"},blend=.Multiply,lit=true,distortion=DEFAULT,scale=1},
+        {name="translucent",m={mode="BLEND_Translucent",shading="MSM_DefaultLit"},blend=.Alpha,lit=true,distortion=DEFAULT,scale=1},
+        {name="constant",m={mode="BLEND_Translucent",refraction=.Constant,value=1.2},blend=.Distort,lit=true,distortion=0.88*0.2,scale=1},
+        {name="expression",m={mode="BLEND_Additive",refraction=.Expression,value=1.5},blend=.Distort,lit=true,distortion=0.88*0.5,scale=1},
+        {name="distorts",m={mode="BLEND_Translucent",distorts=true},blend=.Distort,lit=true,distortion=DEFAULT,scale=1},
+        {name="method none",m={mode="BLEND_Translucent",method="RM_None",refraction=.Constant,value=1.2},blend=.Alpha,lit=true,distortion=DEFAULT,scale=1},
+        {name="2d offset",m={mode="BLEND_Translucent",method="RM_2DOffset",refraction=.Constant,value=1.2},blend=.Distort,lit=true,distortion=DEFAULT,scale=1},
+        {name="opaque",m={refraction=.Constant,value=1.2},blend=.Alpha,lit=true,distortion=DEFAULT,scale=1},
+        {name="air",m={mode="BLEND_Translucent",refraction=.Expression,value=1},blend=.Alpha,lit=true,distortion=DEFAULT,scale=1},
+        {name="motion",m={mode="BLEND_Translucent",motion=MOTION,strength=0.02},blend=.Alpha,lit=true,distortion=DEFAULT,motion=true,scale=0.02,scaled=true},
+        {name="motion unscaled",m={mode="BLEND_Translucent",motion=MOTION},blend=.Alpha,lit=true,distortion=DEFAULT,motion=true,scale=1},
+        {name="instance",m={shading="MSM_Unlit",refraction=.Parameter,value=1.1,motion=MOTION,strength=0.02},instance=true,
+            blend=.Distort,distortion=0.88*0.3,motion=true,scale=0.05,scaled=true},
     }
     for c in cases {
-        w:=fixture.writer_make({package_name="/Game/FX/M_Look"})
-        props:=fixture.bytes_make()
-        fixture.enum_property(&props,&w,"BlendMode","EBlendMode",c.mode)
-        fixture.enum_property(&props,&w,"ShadingModel","EMaterialShadingModel",c.shading)
-        fixture.none(&props,&w)
-        fixture.put_u32(&props,0)
-        mat:=fixture.export_add(&w,{class=fixture.engine_class(&w,"Material"),name="M_Look",data=props.data[:]})
-        p,err:=unreal.package_open(fixture.package_bytes(&w),context.temp_allocator)
-        if !testing.expect_value(t,err.code,unreal.Error_Code.None) {continue}
         lib:level.Library
         level.library_init(&lib,nil,context.temp_allocator)
-        idx,_:=level.library_add(&lib,"/Game/FX/M_Look",&p)
+        packages:=[3][2]string{
+            {"/Game/FX/M_Look",string(look_material("/Game/FX/M_Look","M_Look",c.m))},
+            {MOTION,string(fx.texture_package(MOTION,"T_MV",{128,128,128,255},1,1,"TC_Vectordisplacementmap",false))},
+            {"/Game/FX/MI_Look",string(look_instance(1.3,0.05))},
+        }
+        indices:[3]int
+        opened:=true
+        for pkg,i in packages {
+            p,err:=unreal.package_open(transmute([]u8)pkg[1],context.temp_allocator)
+            opened&&=testing.expectf(t,err.code==.None,"%s: %s: %v",c.name,pkg[0],err)
+            indices[i],_=level.library_add(&lib,pkg[0],&p)
+        }
+        if !opened {continue}
         d:=level.Document{library=&lib,allocator=context.temp_allocator}
         d.properties.allocator,d.templates.allocator,d.by_ref.allocator=context.temp_allocator,context.temp_allocator,context.temp_allocator
-        blend,lit:=material_look(&d,{i32(idx),unreal.Object_Ref(mat)})
-        testing.expectf(t,blend==c.want && lit==c.lit,"%s/%s: got %v lit=%v",c.mode,c.shading,blend,lit)
+        look:=material_look(&d,{i32(indices[2] if c.instance else indices[0]),1})
+        testing.expectf(t,look.blend==c.blend && look.lit==c.lit,"%s: %v lit=%v",c.name,look.blend,look.lit)
+        testing.expectf(t,abs(look.distortion-c.distortion)<1e-5,"%s: distortion %v, not %v",c.name,look.distortion,c.distortion)
+        testing.expectf(t,(look.motion.object!=0)==c.motion && (!c.motion || look.motion.pkg==i32(indices[1])),"%s: motion %v",c.name,look.motion)
+        testing.expectf(t,abs(look.motion_scale-c.scale)<1e-6 && look.motion_scaled==c.scaled,"%s: motion scale %v %v",c.name,look.motion_scale,look.motion_scaled)
     }
 }
 

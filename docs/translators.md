@@ -261,7 +261,14 @@ which uses `shaders/unreal_noise.slang`.
   Those that make no sense in Mirai (offset toward the camera, per-particle material parameters,
   decals, owner scale) are warned per class with the reason.
 - The emitter's material is the translation of Unreal's (its `BlendMode` gives `blend`, including
-  `Additive` and `Multiply`, and the `Unlit` model, `lit`); non-uniform sprite/mesh sizes go into
+  `Additive` and `Multiply`, and the `Unlit` model, `lit`, the closest instance that overrides them
+  first). A translucent one that refracts (its `Refraction` connected or `bUsesDistortion`, its
+  method not `RM_None`) is `Distort`, by 0.88 m per unit of a constant or parameter refraction above
+  one, else Mirai's default; a mesh keeps its blend and warns. A texture parameter of motion vectors
+  (`motionvec`, `flipbookmotion` in its name) is `flipbook_motion`, a `.tex` of two linear channels,
+  with the `motion` strength parameter as `flipbook_motion_scale` (a warning without it), on a
+  flipbook whose sub-images blend (`bSubImageBlend`, a Cascade `_Blend` interpolation). A Niagara
+  sprite's `Custom` cutout is its `cutout`; non-uniform sprite/mesh sizes go into
   `scale`, ribbon `TilingLength` into `ribbon_tile`, mesh facing into `facing`, and up to
   `PARTICLE_MESHES` meshes are imported. What Mirai lacks (modules, renderers, approximated lights)
   is an emitter warning. The `DynamicMaterialParameter` (and `1` to `3`) stored by the particles of

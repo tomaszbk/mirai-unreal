@@ -37,6 +37,20 @@ niagara_texture :: proc(w:^Niagara_Writer,di:^Niagara_Di) -> (baked:Niagara_Text
     if key_error.code!=.None {return}
     if known,seen:=w.system.textures[key];seen {return known,known.id!={}}
     defer w.system.textures[strings.clone(key,context.temp_allocator)]=baked
+    return texture_write(c,object,.Sampled)
+}
+
+// What a .tex of the import is built for: sampled by a program as Unreal
+// samples the texture, uncompressed; or the motion vectors of a flipbook, two
+// linear channels in blocks that keep them apart.
+@(private)
+Texture_Use :: enum u8 {Sampled,Vectors}
+
+// A texture of a package as a .tex of the import, built for use. The same
+// texture built for both uses is two of them.
+@(private)
+texture_write :: proc(c:^unreal_scene.Context,object:level.Ref,use:Texture_Use) -> (written:Niagara_Texture,ok:bool) {
+    d:=c.d
     name:=object_name(d,object)
     p:=level.library_package(d.library,int(object.pkg))
     read,read_error:=texture.texture_read(p,int(object.object)-1,context.temp_allocator)
@@ -49,13 +63,16 @@ niagara_texture :: proc(w:^Niagara_Writer,di:^Niagara_Di) -> (baked:Niagara_Text
     if input_error.code!=.None {return}
     if input.source.cube || input.source.layers>1 || input.source.width<1 || input.source.height<1 {return}
     options:=input.options
-    options.encoding=.Uncompressed
+    switch use {
+    case .Sampled: options.encoding=.Uncompressed
+    case .Vectors: options=textures.Build_Options{vectors=true}
+    }
     built,build_error:=textures.build(input.source,options,context.temp_allocator)
     if build_error!=.None {
         unreal_scene.warn(c,"the texture %s could not be built (%v)",name,build_error)
         return
     }
-    id,path,source:=unreal_scene.asset_place(c,asset.KIND_TEXTURE,name,0,".tex")
+    id,path,source:=unreal_scene.asset_place(c,asset.KIND_TEXTURE,name,int(use),".tex")
     doc:asset.Document
     doc_error:=asset.texture_document(&doc,c.types,textures.built_desc(&built,id,&source),context.temp_allocator)
     if doc_error!=.None {

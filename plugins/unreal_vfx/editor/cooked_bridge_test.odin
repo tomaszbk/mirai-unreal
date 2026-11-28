@@ -1,5 +1,6 @@
 package unreal_vfx_editor
 
+import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:path/filepath"
@@ -392,4 +393,65 @@ cooked_niagara_bridge_maps_sprite_bounding_geometry_cutouts :: proc(t:^testing.T
     testing.expect_value(t,fb.cutout_count,u32(4))
     testing.expect(t,abs(fb.cutout[0].x-0.1)<1e-5 && abs(fb.cutout[2].x-0.8)<1e-5 && abs(fb.cutout[2].y-0.7)<1e-5)
     testing.expect_value(t,effect.particle_validate({info=fb}).message,"")
+}
+
+// The material of a layer gives it what Mirai draws for it: one that refracts
+// (a translucent one whose Refraction is connected, with a method other than
+// None) distorts, but a mesh, which keeps its blend and says so; the motion
+// vectors of a flipbook go with their strength (Mirai's default and a warning
+// without it) to sprites that blend their sub-images, and a lit material,
+// shaded per pixel too, lights its sprites.
+@(test)
+cooked_layers_take_distortion_motion_and_light_from_their_material :: proc(t:^testing.T) {
+    Case :: struct {
+        name:string,
+        material:string, // its JSON without its Path
+        kind:string,
+        settings:string,
+        blend:effect.Particle_Blend,
+        lit:bool,
+        motion:string,
+        scale:f32,
+        warned:string, // a part of a warning of its emitter; "" for none
+        limited:string, // a part of a limit of its layer; "" for none
+    }
+    REFRACTS :: `"Refraction": {"Connected": true, "UsesDistortion": false, "Method": "ERefractionMode::RM_IndexOfRefraction", "DepthBias": 0}`
+    MOTION :: `"FlipbookMotion": {"Parameter": "MotionVectors", "Texture": "/Game/FX/T_MV.T_MV", "ScaleParameter": "MV Strength", "Scale": 0.04}`
+    FLIPBOOK :: `"SubImageSize": {"X": 4.0, "Y": 4.0}`
+    cases:=[?]Case{
+        {name="distorts",material=`"BlendMode": "BLEND_Translucent", "ShadingModel": "MSM_Unlit", `+REFRACTS,kind="sprite",blend=.Distort,scale=1},
+        {name="from its flag",material=`"BlendMode": "BLEND_Additive", "ShadingModel": "MSM_Unlit", "Refraction": {"Connected": false, "UsesDistortion": true, "Method": "ERefractionMode::RM_PixelNormalOffset"}`,kind="ribbon",blend=.Distort,scale=1},
+        {name="method none",material=`"BlendMode": "BLEND_Translucent", "ShadingModel": "MSM_Unlit", "Refraction": {"Connected": true, "Method": "ERefractionMode::RM_None"}`,kind="sprite",blend=.Alpha,scale=1},
+        {name="opaque",material=`"BlendMode": "BLEND_Opaque", "ShadingModel": "MSM_Unlit", `+REFRACTS,kind="sprite",blend=.Alpha,scale=1},
+        {name="mesh",material=`"BlendMode": "BLEND_Translucent", "ShadingModel": "MSM_Unlit", `+REFRACTS,kind="mesh",blend=.Alpha,scale=1,limited="Mirai's mesh particles do not"},
+        {name="motion",material=`"BlendMode": "BLEND_Translucent", "ShadingModel": "MSM_Unlit", `+MOTION,kind="sprite",settings=FLIPBOOK,blend=.Alpha,motion="/Game/FX/T_MV.T_MV",scale=0.04},
+        {name="motion unscaled",material=`"BlendMode": "BLEND_Translucent", "ShadingModel": "MSM_Unlit", "FlipbookMotion": {"Parameter": "MotionVectors", "Texture": "/Game/FX/T_MV.T_MV"}`,
+            kind="sprite",settings=FLIPBOOK,blend=.Alpha,motion="/Game/FX/T_MV.T_MV",scale=1,warned="no parameter gives the strength of MotionVectors"},
+        {name="frames apart",material=`"BlendMode": "BLEND_Translucent", "ShadingModel": "MSM_Unlit", `+MOTION,kind="sprite",settings=FLIPBOOK+`, "bSubImageBlend": false`,
+            blend=.Alpha,scale=1,warned="one at a time"},
+        {name="one frame",material=`"BlendMode": "BLEND_Translucent", "ShadingModel": "MSM_Unlit", `+MOTION,kind="sprite",blend=.Alpha,scale=1},
+        {name="lit per pixel",material=`"BlendMode": "BLEND_Translucent", "ShadingModel": "MSM_DefaultLit", "TranslucencyLightingMode": "ETranslucencyLightingMode::TLM_SurfacePerPixelLighting"`,
+            kind="sprite",blend=.Alpha,lit=true,scale=1},
+    }
+    for c in cases {
+        doc:=fmt.tprintf(`{{"Schema": "ue5parse.niagara/2", "Name": "NS_Look",
+  "Materials": [{{"Path": "/Game/FX/M_Look.M_Look", "Name": "M_Look", %s}}],
+  "Emitters": [{{"Name": "Puff", "Renderers": [{{"Kind": "%s", "Enabled": true,
+    "Materials": [{{"Slot": 0, "Material": "/Game/FX/M_Look.M_Look"}}], "Settings": {{%s}}}}]}}]}}`,c.material,c.kind,c.settings)
+        sys,err:=cooked_niagara_build(doc)
+        defer cooked_vfx_system_destroy(&sys)
+        if !testing.expectf(t,err==nil,"%s: %v",c.name,err) || !testing.expectf(t,len(sys.emitters)==1 && len(sys.emitters[0].layers)==1,"%s",c.name) {continue}
+        em:=sys.emitters[0]
+        layer:=em.layers[0]
+        testing.expectf(t,layer.info.blend==c.blend && layer.info.lit==c.lit,"%s: %v lit=%v",c.name,layer.info.blend,layer.info.lit)
+        testing.expectf(t,layer.info.distortion==effect.PARTICLE_DEFAULTS.distortion,"%s: distortion %v",c.name,layer.info.distortion)
+        testing.expectf(t,layer.flipbook_motion_path==c.motion && layer.info.flipbook_motion_scale==c.scale,"%s: %q %v",c.name,layer.flipbook_motion_path,layer.info.flipbook_motion_scale)
+        found :: proc(list:[]string,part:string) -> bool {
+            for each in list {if strings.contains(each,part) {return true}}
+            return false
+        }
+        testing.expectf(t,c.warned=="" || found(em.warnings,c.warned),"%s: %v",c.name,em.warnings)
+        testing.expectf(t,c.limited=="" || found(layer.limits,c.limited),"%s: %v",c.name,layer.limits)
+        testing.expectf(t,effect.particle_validate({info=layer.info}).message=="","%s: the engine takes it",c.name)
+    }
 }

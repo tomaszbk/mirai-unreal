@@ -9,6 +9,7 @@ import "mirai:core"
 import "project:plugins/unreal/editor/level"
 import unreal "project:plugins/unreal/editor/package"
 import unreal_scene "project:plugins/unreal/editor/scene"
+import "project:plugins/unreal/editor/material"
 import "mirai:std/base"
 import mm "mirai:std/math"
 import vfx "plugins:vfx/runtime"
@@ -80,7 +81,11 @@ particles_component :: proc(c:^unreal_scene.Context,a,k:int,e:base.Entity_Id) {
 // The systems an import wrote, by path, and the index of its next effect:
 // one for the actors and the components of every Blueprint that show them.
 @(private)
-Particles_Import :: struct {systems:map[string]Particles_Written,index:int}
+Particles_Import :: struct {
+    systems:map[string]Particles_Written,
+    index:int,
+    motions:map[level.Ref]base.Asset_Id, // the textures of motion vectors written; a zero id for one that could not be
+}
 
 // The Particles_Import of the import of c; nil without memory for it.
 @(private)
@@ -89,6 +94,7 @@ particles_import :: proc(c:^unreal_scene.Context) -> ^Particles_Import {
     written:=new(Particles_Import,context.temp_allocator)
     if written==nil {return nil}
     written.systems=make(map[string]Particles_Written,context.temp_allocator)
+    written.motions=make(map[level.Ref]base.Asset_Id,context.temp_allocator)
     c.kept[PARTICLES_KEPT]=written
     return written
 }
@@ -266,7 +272,8 @@ UNENDING_SECONDS :: f32(3600)
 UNREAL_PARTICLE_DEFAULTS :: effect.Particle_Info{
     duration=1,shape=.Point,
     lifetime={1,1},size={0.01,0.01},colors={{1,1,1,1},{1,1,1,1}},intensity=1,emission_mode=.Relative,
-    blend=.Alpha,lit=true,flipbook={1,1},
+    blend=.Alpha,distortion=effect.PARTICLE_DEFAULTS.distortion,lit=true,flipbook={1,1},
+    flipbook_motion_scale=effect.PARTICLE_DEFAULTS.flipbook_motion_scale,
     size_over_life=effect.PARTICLE_CURVE_ONE,
     color_over_life={colors={0..<effect.PARTICLE_CURVE_KEYS={1,1,1,1}},times={0,1,1,1,1,1,1,1}},
 }
@@ -551,36 +558,258 @@ colors_set :: proc(info:^effect.Particle_Info,lo,hi:[4]f32) {
     info.colors={{lo.r/peak,lo.g/peak,lo.b/peak,clamp(lo.a,0,1)},{hi.r/peak,hi.g/peak,hi.b/peak,clamp(hi.a,0,1)}}
 }
 
-// How a material of Unreal blends and whether light falls on it: its
-// BlendMode and ShadingModel, or those of its parents.
+// How a material of Unreal draws particles: how it blends, whether light
+// falls on it, how far it shifts what is behind it, and the motion vectors of
+// the frames of its flipbook.
 @(private)
-material_look :: proc(d:^level.Document,material:level.Ref) -> (blend:effect.Particle_Blend,lit:bool) {
-    blend,lit=.Alpha,true
-    current:=material
-    for _ in 0..<8 {
-        mode,found:=level.enum_of(d,current,"BlendMode","")
-        if !found {
-            overrides:=struct_at(d,current,"BasePropertyOverrides")
-            if property:=struct_field(&overrides,"BlendMode");property!=nil {mode,found=level.value_enum(overrides.p,property,"")}
+Material_Look :: struct {
+    blend:effect.Particle_Blend,
+    lit:bool,
+    distortion:f32,     // of Distort: metres
+    motion:level.Ref,   // the texture of the motion vectors; object 0 for none
+    motion_name:string, // the parameter that gives it
+    motion_scale:f32,   // tiles the full value moves a texel
+    motion_scaled:bool, // a parameter gives motion_scale
+}
+
+// The parents a material instance is read through.
+@(private)
+MATERIAL_CHAIN_MAX :: 16
+
+// Metres Mirai's distortion shifts by for each unit a refraction is above
+// one (the IOR of air). Unreal shifts by a share of the screen, the same at
+// every distance: about 0.44 of a view 1920 pixels wide per unit, over the
+// tangent of half its field of view, which is 0.88 m where the particle is
+// one metre from the camera.
+@(private)
+DISTORTION_PER_REFRACTION :: f32(0.88)
+
+// The save of the UE5 main stream from which a material keeps its refraction
+// as RefractionMethod, None when it is not saved.
+@(private)
+UE5_MATERIAL_REFRACTION_MODE_NONE :: 100
+
+// How a material of Unreal draws particles: its BlendMode, ShadingModel and
+// refraction, the closest of its instances that sets them first; and the
+// motion vectors its parameters give.
+@(private)
+material_look :: proc(d:^level.Document,material:level.Ref) -> (look:Material_Look) {
+    look.blend,look.lit=.Alpha,true
+    look.distortion=effect.PARTICLE_DEFAULTS.distortion
+    look.motion_scale=effect.PARTICLE_DEFAULTS.flipbook_motion_scale
+    mode,shading:string
+    moded,shaded:bool
+    current,master:=material,material
+    for _ in 0..<MATERIAL_CHAIN_MAX {
+        master=current
+        if !moded {mode,moded=level.enum_of(d,current,"BlendMode","")}
+        if !shaded {shading,shaded=level.enum_of(d,current,"ShadingModel","")}
+        overrides:=struct_at(d,current,"BasePropertyOverrides")
+        if !moded && value_flag(overrides.p,struct_field(&overrides,"bOverride_BlendMode"),false) {
+            mode,moded=level.value_enum(overrides.p,struct_field(&overrides,"BlendMode"),"BLEND_Opaque")
         }
-        shading,shaded:=level.enum_of(d,current,"ShadingModel","")
-        if shaded {lit=shading!="MSM_Unlit"}
-        if found {
-            blend=.Additive if mode=="BLEND_Additive" else .Multiply if mode=="BLEND_Modulate" else .Alpha
-            return
+        if !shaded && value_flag(overrides.p,struct_field(&overrides,"bOverride_ShadingModel"),false) {
+            shading,shaded=level.value_enum(overrides.p,struct_field(&overrides,"ShadingModel"),"MSM_DefaultLit")
         }
         parent,ok:=object_at(d,current,"Parent")
-        if !ok {return}
+        if !ok {break}
         current=parent
+    }
+    look.lit=!shaded || shading!="MSM_Unlit"
+    switch mode {
+    case "BLEND_Additive": look.blend=.Additive
+    case "BLEND_Modulate": look.blend=.Multiply
+    }
+    parameters:=material_parameters(d,material,master)
+    if moded && mode!="BLEND_Opaque" && mode!="BLEND_Masked" {
+        if refracts,strength,known:=material_refraction(d,master,parameters);refracts {
+            look.blend=.Distort
+            if known {look.distortion=DISTORTION_PER_REFRACTION*strength}
+        }
+    }
+    for parameter in parameters {
+        key:=parameter_key(parameter.name)
+        if parameter.texture.object!=0 {
+            if look.motion.object==0 && (strings.contains(key,"motionvec") || strings.contains(key,"flipbookmotion")) {
+                look.motion,look.motion_name=parameter.texture,parameter.name
+            }
+            continue
+        }
+        if look.motion_scaled || !strings.contains(key,"motion") {continue}
+        for word in ([]string{"strength","scale","intensity","amount","distortion"}) {
+            if strings.contains(key,word) {
+                look.motion_scale,look.motion_scaled=max(parameter.value,0),true
+                break
+            }
+        }
     }
     return
 }
 
-// The material of a particle system as Mirai's, with how it blends and is lit.
+// A parameter of a material: the texture it names, or its number.
 @(private)
-material_set :: proc(c:^unreal_scene.Context,info:^effect.Particle_Info,owner:level.Ref,name:string) {
+Material_Parameter :: struct {name:string,value:f32,texture:level.Ref}
+
+// The parameters of a material instance: those it and its parents set, the
+// closest first, then the defaults of the expressions of master, the material
+// at the root of its parents. Those of the layers of a stack are left out.
+@(private)
+material_parameters :: proc(d:^level.Document,instance,master:level.Ref) -> []Material_Parameter {
+    out:=make([dynamic]Material_Parameter,context.temp_allocator)
+    current:=instance
+    for _ in 0..<MATERIAL_CHAIN_MAX {
+        if current==master {break}
+        for array in ([]string{"ScalarParameterValues","TextureParameterValues"}) {
+            f,error:=level.property(d,current,array)
+            if error.code!=.None || f.property==nil || f.origin!=.Authored {continue}
+            view,view_error:=unreal.property_array(f.pkg,f.property)
+            if view_error.code!=.None {continue}
+            items,items_error:=unreal.array_tagged_structs(f.pkg,view,true,context.temp_allocator)
+            if items_error.code!=.None {continue}
+            for &item in items.items {
+                name,layer,named:=material.list_parameter(f.pkg,&item)
+                if !named || name=="" || layer.association!=.Global {continue}
+                value:=unreal.property_find(f.pkg,&item,"ParameterValue")
+                if array=="ScalarParameterValues" {
+                    number,_:=level.value_real(f.pkg,value,0)
+                    append(&out,Material_Parameter{name=name,value=f32(number)})
+                } else if texture,ok:=object_resolve(d,current,value_object(f.pkg,value));ok {
+                    append(&out,Material_Parameter{name=name,texture=texture})
+                }
+            }
+        }
+        parent,ok:=object_at(d,current,"Parent")
+        if !ok {break}
+        current=parent
+    }
+    p:=level.library_package(d.library,int(master.pkg))
+    for item,i in p.exports {
+        class:=level.class_of(p,item.class).name
+        if !strings.has_prefix(class,"MaterialExpression") || !strings.contains(class,"Parameter") {continue}
+        expression:=level.Ref{master.pkg,unreal.Object_Ref(i+1)}
+        name,named:=level.name_of(d,expression,"ParameterName")
+        if !named || name=="" {continue}
+        switch {
+        case strings.contains(class,"TextureSampleParameter") || strings.contains(class,"TextureObjectParameter"):
+            if texture,ok:=object_at(d,expression,"Texture");ok {append(&out,Material_Parameter{name=name,texture=texture})}
+        case strings.contains(class,"ScalarParameter"):
+            append(&out,Material_Parameter{name=name,value=real(d,expression,"DefaultValue",0)})
+        }
+    }
+    return out[:]
+}
+
+// A parameter name as it is matched: lowercase, without spaces, '_' or '-'.
+@(private)
+parameter_key :: proc(name:string) -> string {
+    b:=strings.builder_make(0,len(name),context.temp_allocator)
+    for c in transmute([]u8)name {
+        if c==' ' || c=='_' || c=='-' {continue}
+        strings.write_byte(&b,c+32 if c>='A' && c<='Z' else c)
+    }
+    return strings.to_string(b)
+}
+
+// Whether a translucent material shifts what is behind it, and by how much
+// its refraction is above one (the IOR of air) when a constant or a
+// parameter gives it: its Refraction input (on its editor-only data from
+// UE5) is connected, or it says it distorts, and its refraction method is
+// not None. Before RefractionMethod, a material refracted by its
+// RefractionMode; from it, one that does not save the method refracts not.
+@(private)
+material_refraction :: proc(d:^level.Document,master:level.Ref,parameters:[]Material_Parameter) -> (refracts:bool,strength:f32,known:bool) {
+    method,saved:=level.enum_of(d,master,"RefractionMethod","")
+    if !saved {
+        main,_:=unreal.custom_version(level.library_package(d.library,int(master.pkg)),unreal.UE5_MAIN_STREAM_VERSION)
+        method="RM_None"
+        if main<UE5_MATERIAL_REFRACTION_MODE_NONE {method,_=level.enum_of(d,master,"RefractionMode","RM_IndexOfRefraction")}
+    }
+    if method=="RM_None" {return}
+    inputs:=master
+    if data,ok:=object_at(d,master,"MaterialEditorOnlyData");ok {inputs=data}
+    input:material.Input
+    if f,error:=level.property(d,inputs,"Refraction");error.code==.None && f.property!=nil && f.origin==.Authored {
+        input,_=material.input_read(f.pkg,f.property)
+    }
+    uses,_:=level.bool_of(d,master,"bUsesDistortion",false)
+    connected:=input.expression!=0 || input.use_constant
+    if !connected && !uses {return}
+    // A 2D offset is a shift of its own and one from F0 an IOR of the specular: neither is a number here.
+    if method!="RM_IndexOfRefraction" && method!="RM_PixelNormalOffset" {return true,0,false}
+    value:f32
+    switch {
+    case input.expression!=0:
+        expression,ok:=object_resolve(d,inputs,input.expression)
+        if !ok {return true,0,false}
+        switch class_name(d,expression) {
+        case "MaterialExpressionConstant":
+            value=real(d,expression,"R",0)
+        case "MaterialExpressionScalarParameter":
+            name,_:=level.name_of(d,expression,"ParameterName")
+            found:=false
+            for parameter in parameters {
+                if parameter.texture.object==0 && strings.equal_fold(parameter.name,name) {value,found=parameter.value,true;break}
+            }
+            if !found {return true,0,false}
+        case:
+            return true,0,false
+        }
+    case input.use_constant:
+        value=input.constant.x
+    case:
+        return true,0,false
+    }
+    strength=abs(value-1)
+    // A refraction of one shifts nothing: the material draws as its blend says.
+    if strength<1e-4 {return false,0,true}
+    return true,strength,true
+}
+
+// The material of a particle system as Mirai's, with how it blends and is
+// lit, how far it distorts and the motion vectors between the frames of its
+// flipbook. frames_blend: Unreal blends each frame into the next, which
+// motion vectors move.
+@(private)
+material_set :: proc(c:^unreal_scene.Context,info:^effect.Particle_Info,owner:level.Ref,name:string,frames_blend:bool) {
     path:=level.path_of(c.d,owner,name)
     if path=="" {return}
     if id,ok:=unreal_scene.material_import(c,path);ok {info.material=id}
-    if material,ok:=object_at(c.d,owner,name);ok {info.blend,info.lit=material_look(c.d,material)}
+    material,found:=object_at(c.d,owner,name)
+    if !found {return}
+    look:=material_look(c.d,material)
+    info.blend,info.lit=look.blend,look.lit
+    if look.blend==.Distort {
+        if effect.particle_field_applies(info,"distortion") {
+            info.distortion=look.distortion
+        } else {
+            info.blend=.Alpha
+            unreal_scene.warn(c,"%s distorts what is behind it in Unreal; Mirai's mesh particles do not",path)
+        }
+    }
+    if look.motion.object==0 || !effect.particle_field_applies(info,"flipbook_motion") || info.flipbook.x*info.flipbook.y<2 {return}
+    if !frames_blend {
+        unreal_scene.warn(c,"%s moves the frames of its flipbook by %s, which Unreal shows one at a time; Mirai cross-fades them",path,look.motion_name)
+        return
+    }
+    id,written:=motion_texture(c,look.motion)
+    if !written {return}
+    info.flipbook_motion=id
+    if look.motion_scaled {
+        info.flipbook_motion_scale=look.motion_scale
+    } else {
+        info.flipbook_motion_scale=effect.PARTICLE_DEFAULTS.flipbook_motion_scale
+        unreal_scene.warn(c,"%s: no parameter gives the strength of %s; its full value moves a texel %g tiles",path,look.motion_name,info.flipbook_motion_scale)
+    }
+}
+
+// The motion vectors of a flipbook as a .tex of the import, once for every
+// emitter that draws with them.
+@(private)
+motion_texture :: proc(c:^unreal_scene.Context,texture:level.Ref) -> (id:base.Asset_Id,ok:bool) {
+    written:=particles_import(c)
+    if written==nil {return}
+    if known,seen:=written.motions[texture];seen {return known,known!={}}
+    built,built_ok:=texture_write(c,texture,.Vectors)
+    written.motions[texture]=built.id
+    return built.id,built_ok
 }

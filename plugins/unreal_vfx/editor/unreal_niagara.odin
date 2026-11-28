@@ -595,15 +595,17 @@ niagara_renderer :: proc(c:^unreal_scene.Context,info:^effect.Particle_Info,rend
     switch class:=class_name(d,renderer);class {
     case "NiagaraSpriteRendererProperties":
         if drawn {return false}
-        material_set(c,info,renderer,"Material")
         if alignment,_:=level.enum_of(d,renderer,"Alignment","Unaligned");alignment=="VelocityAligned" {info.render=.Velocity}
         if images,ok:=vector_of(d,renderer,"SubImageSize");ok {info.flipbook={u32(max(images.x,1)),u32(max(images.y,1))}}
         sort,_:=level.enum_of(d,renderer,"SortMode","None")
         info.sort=sort!="None"
+        info.cutout,info.cutout_count=niagara_sprite_cutout(d,renderer)
+        material_set(c,info,renderer,"Material",niagara_sub_image_blend(d,renderer))
     case "NiagaraRibbonRendererProperties":
         if drawn {return false}
-        material_set(c,info,renderer,"Material")
         info.render=.Ribbon
+        // A ribbon has no sub-images of its own to show one at a time.
+        material_set(c,info,renderer,"Material",true)
         if uv0:=struct_at(d,renderer,"UV0Settings");uv0.ok {
             dist,_:=level.value_enum(uv0.p,struct_field(&uv0,"DistributionMode"),"")
             if dist=="TiledOverLength" || dist=="TiledFromStartOverLength" {
@@ -652,7 +654,8 @@ niagara_renderer :: proc(c:^unreal_scene.Context,info:^effect.Particle_Info,rend
                             if path,path_error:=level.object_path(d,renderer,object,context.temp_allocator);path_error.code==.None {
                                 if id,ok:=unreal_scene.material_import(c,path);ok {info.material=id}
                             }
-                            if material,ok:=object_resolve(d,renderer,object);ok {info.blend,info.lit=material_look(d,material)}
+                            // A mesh particle blends as its material does: only whether light falls on it is the effect's.
+                            if material,ok:=object_resolve(d,renderer,object);ok {info.lit=material_look(d,material).lit}
                         }
                     }
                 }
@@ -692,4 +695,36 @@ niagara_renderer :: proc(c:^unreal_scene.Context,info:^effect.Particle_Info,rend
         return false
     }
     return true
+}
+
+// Saves of Niagara from which a sprite renderer blends its sub-images
+// unless it says not to; before, it blended them only when it said so.
+@(private)
+NIAGARA_SUB_IMAGE_BLEND_BY_DEFAULT :: 80
+@(private)
+NIAGARA_VERSION :: [4]u32{0xfcf57afa,0x50764283,0xb9a9e658,0xffa02d32}
+
+// Whether a sprite renderer blends each frame of its flipbook into the next.
+@(private)
+niagara_sub_image_blend :: proc(d:^level.Document,renderer:level.Ref) -> bool {
+    version,_:=unreal.custom_version(level.library_package(d.library,int(renderer.pkg)),NIAGARA_VERSION)
+    blend,_:=level.bool_of(d,renderer,"bSubImageBlend",version>=NIAGARA_SUB_IMAGE_BLEND_BY_DEFAULT)
+    return blend
+}
+
+// The cutout of a sprite renderer: the polygon of its Custom CutoutMode
+// (CutoutCustomVertices, in uv). One made from the alpha of a texture or of
+// the material is derived data an editor package does not keep, and only
+// spares overdraw: its sprites draw whole.
+@(private)
+niagara_sprite_cutout :: proc(d:^level.Document,renderer:level.Ref) -> (verts:[effect.PARTICLE_CUTOUT_VERTICES][2]f32,count:u32) {
+    if mode,_:=level.enum_of(d,renderer,"CutoutMode","None");mode!="Custom" {return}
+    f,error:=level.property(d,renderer,"CutoutCustomVertices")
+    if error.code!=.None || f.property==nil || f.origin!=.Authored {return}
+    view,view_error:=unreal.property_array(f.pkg,f.property)
+    if view_error.code!=.None || view.count==0 || view.data.size!=i64(view.count)*8 {return}
+    floats:=property_floats(f.pkg,f.property)
+    points:=make([][2]f32,len(floats)/2,context.temp_allocator)
+    for &point,i in points {point={floats[i*2],floats[i*2+1]}}
+    return sprite_cutout(points)
 }

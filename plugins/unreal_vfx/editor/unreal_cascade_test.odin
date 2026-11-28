@@ -8,8 +8,10 @@ import "core:testing"
 import "mirai:asset"
 import importer "mirai:cook/import"
 import fixture "project:plugins/unreal/editor/fixture/files"
+import fx "project:plugins/unreal/editor/material/fixture"
 import unreal_scene "project:plugins/unreal/editor/scene"
 import "mirai:project"
+import "mirai:store"
 import vfx "plugins:vfx/runtime"
 import "plugins:vfx/runtime/effect"
 
@@ -83,6 +85,53 @@ a_cascade_particle_without_an_end_lives_on :: proc(t:^testing.T) {
     }
 }
 
+// A Cascade material that refracts distorts by how far its refraction is
+// above one, and the motion vectors its parameters give move the frames of a
+// flipbook whose sub-images blend, written as a .tex of two linear channels
+// (BC5) with the strength of their parameter. A flipbook shown one sub-image
+// at a time keeps them out and says so.
+@(test)
+a_cascade_material_distorts_and_moves_its_frames :: proc(t:^testing.T) {
+    cases:=[?]struct{interpolation:string,moves:bool}{{"PSUVIM_Linear_Blend",true},{"PSUVIM_Linear",false}}
+    for c in cases {
+        top:=cascade_top(c.interpolation)
+        defer os.remove_all(top)
+        report,_,info,ok:=cascade_import(t,top,{1},{material=true,interpolation=c.interpolation})
+        if !ok {continue}
+        defer unreal_scene.level_report_destroy(&report)
+        testing.expectf(t,info.blend==.Distort && abs(info.distortion-0.88*0.25)<1e-5,"%s: %v %v",c.interpolation,info.blend,info.distortion)
+        testing.expectf(t,effect.particle_validate({info=info}).message=="","%s: the engine takes it",c.interpolation)
+        if !c.moves {
+            warned:=false
+            for w in report.imports.warnings {warned||=strings.contains(w,"Flipbook_MotionVectors") && strings.contains(w,"one at a time")}
+            testing.expectf(t,info.flipbook_motion=={} && warned,"%s: %v %v",c.interpolation,info.flipbook_motion,report.imports.warnings)
+            continue
+        }
+        testing.expectf(t,info.flipbook_motion!={} && abs(info.flipbook_motion_scale-0.03)<1e-6,"%v %v",info.flipbook_motion,info.flipbook_motion_scale)
+        types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+        found:=false
+        for a in report.imports.assets {
+            if a.id!=info.flipbook_motion {continue}
+            found=true
+            s,opened:=store.open(fmt.tprintf("%s/project/.mirai/store",top),context.temp_allocator)
+            if !testing.expect_value(t,opened,store.Error.None) {break}
+            defer store.close(&s)
+            tex:asset.Asset
+            if !testing.expect_value(t,asset.asset_open_object(&tex,&s,a.object),asset.Error.None) {break}
+            defer asset.asset_close(&tex)
+            view,view_error:=asset.texture_open(&tex,&types)
+            if !testing.expect_value(t,view_error,asset.Error.None) {break}
+            testing.expectf(t,view.info.format==.BC5 && .Vectors in view.info.flags,"%v %v",view.info.format,view.info.flags)
+        }
+        testing.expectf(t,found,"the motion vectors are a .tex of the import: %v",report.imports.assets)
+    }
+}
+
+// What a Cascade system of a test draws with: its material (look_material,
+// refracting and with motion vectors) and how its sub-images follow each other.
+@(private="file")
+Cascade_Look :: struct {material:bool,interpolation:string}
+
 // A folder of its own for the project of a test.
 @(private="file")
 cascade_top :: proc(name:string) -> string {
@@ -95,14 +144,21 @@ cascade_top :: proc(name:string) -> string {
 // A level whose Emitter places the system of cascade_fixture, imported in a
 // project under top, and the effect it wrote.
 @(private="file")
-cascade_import :: proc(t:^testing.T,top:string,lifetime:[]f32) -> (report:unreal_scene.Level_Report,written:importer.Written,info:effect.Particle_Info,ok:bool) {
+cascade_import :: proc(t:^testing.T,top:string,lifetime:[]f32,look:=Cascade_Look{}) -> (report:unreal_scene.Level_Report,written:importer.Written,info:effect.Particle_Info,ok:bool) {
     root:=fmt.tprintf("%s/project",top)
     os.make_directory_all(fmt.tprintf("%s/assets/Unreal/Content/Maps",root))
     os.make_directory_all(fmt.tprintf("%s/assets/Unreal/Content/FX",root))
     m:=project.manifest_default("Levels")
     project.manifest_write(project.path(root,project.PROJECT_FILE,allocator=context.temp_allocator),&m)
     _=os.write_entire_file(fmt.tprintf("%s/assets/Unreal/Levels.uproject",root),"{}")
-    _=os.write_entire_file(fmt.tprintf("%s/assets/Unreal/Content/FX/P_Torch.uasset",root),cascade_fixture(lifetime))
+    _=os.write_entire_file(fmt.tprintf("%s/assets/Unreal/Content/FX/P_Torch.uasset",root),cascade_fixture(lifetime,look))
+    if look.material {
+        smoke:=Look_Material{mode="BLEND_Translucent",shading="MSM_Unlit",refraction=.Expression,value=1.25,motion="/Game/FX/T_Smoke_MV",strength=0.03}
+        _=os.write_entire_file(fmt.tprintf("%s/assets/Unreal/Content/FX/M_Smoke.uasset",root),look_material("/Game/FX/M_Smoke","M_Smoke",smoke))
+        pixels:=make([]u8,4*4*4,context.temp_allocator)
+        for i in 0..<16 {pixels[i*4],pixels[i*4+1],pixels[i*4+2],pixels[i*4+3]=128,u8(100+i),u8(140-i),255}
+        _=os.write_entire_file(fmt.tprintf("%s/assets/Unreal/Content/FX/T_Smoke_MV.uasset",root),fx.texture_package("/Game/FX/T_Smoke_MV","T_Smoke_MV",pixels,4,4,"TC_Vectordisplacementmap",false))
+    }
     l:=fixture.level_begin("/Game/Maps/Cave")
     system:=fixture.package_object(&l.w,"/Game/FX/P_Torch","/Script/Engine","ParticleSystem","P_Torch")
     actor:=fixture.actor_add(&l,fixture.engine_class(&l.w,"Emitter"),"Emitter_0","Torch")
@@ -135,7 +191,7 @@ cascade_import :: proc(t:^testing.T,top:string,lifetime:[]f32) -> (report:unreal
 // tables their distributions bake. lifetime: of its lifetime module, the
 // least and the most or one value; nil: it has none.
 @(private="file")
-cascade_fixture :: proc(lifetime:[]f32) -> []u8 {
+cascade_fixture :: proc(lifetime:[]f32,look:Cascade_Look) -> []u8 {
     w:=fixture.writer_make({package_name="/Game/FX/P_Torch"})
     end :: proc(w:^fixture.Writer,class,outer:i32,name:string,props:^fixture.Bytes) -> i32 {
         fixture.none(props,w)
@@ -172,7 +228,8 @@ cascade_fixture :: proc(lifetime:[]f32) -> []u8 {
     fixture.float_property(&required,&w,"EmitterDuration",2)
     fixture.int_property(&required,&w,"SubImages_Horizontal",2)
     fixture.int_property(&required,&w,"SubImages_Vertical",2)
-    fixture.enum_property(&required,&w,"InterpolationMethod","EParticleSubUVInterpMethod","PSUVIM_Linear")
+    fixture.enum_property(&required,&w,"InterpolationMethod","EParticleSubUVInterpMethod",look.interpolation if look.interpolation!="" else "PSUVIM_Linear")
+    if look.material {fixture.object_property(&required,&w,"Material",fixture.package_object(&w,"/Game/FX/M_Smoke","/Script/Engine","Material","M_Smoke"))}
     required_ref:=end(&w,fixture.engine_class(&w,"ParticleModuleRequired"),system,"ParticleModuleRequired_0",&required)
     spawn:=fixture.bytes_make()
     float(&w,&spawn,"Rate",10)

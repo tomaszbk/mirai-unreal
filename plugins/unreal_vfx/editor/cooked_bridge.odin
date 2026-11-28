@@ -25,6 +25,7 @@ Cooked_Vfx_Layer :: struct {
     notes:[]string,        // what its scripts read that is not answered
     limits:[]string,       // what its particles show that an effect cannot
     material_path:string,  // of the game: what draws its particles
+    flipbook_motion_path:string, // of the game: the texture of info.flipbook_motion, imported as two linear channels (Image_Use.Vectors); "" for none
     mesh_paths:[]string,   // of the game: what its particles are, for a mesh renderer
     order:i32,             // among the layers of its system, the lower drawn first (SortOrderHint)
     textures:[]string,     // what the parameters field0, field1... of its program take: vector fields of the game, by path
@@ -60,6 +61,7 @@ cooked_vfx_system_destroy :: proc(sys:^Cooked_Vfx_System,allocator:=context.allo
             delete(layer.program_name,allocator)
             delete(layer.program_source,allocator)
             delete(layer.material_path,allocator)
+            delete(layer.flipbook_motion_path,allocator)
             for mp in layer.mesh_paths {delete(mp,allocator)}
             delete(layer.mesh_paths,allocator)
             for n in layer.notes {delete(n,allocator)}
@@ -397,6 +399,7 @@ build_cooked_emitter :: proc(
                     case .Additive: layer.info.blend=.Additive
                     case .Blend,.Mask,.Opaque: layer.info.blend=.Alpha
                     }
+                    cooked_material_look(&layer,cm,kind,settings,&warns,&limits,allocator)
                 }
                 break
             }
@@ -436,6 +439,34 @@ build_cooked_emitter :: proc(
     return
 }
 
+// What the material of a layer gives it besides its blend and light: the
+// distortion of one that refracts, and the motion vectors between the frames
+// of its flipbook, which a sprite that shows them one at a time
+// (bSubImageBlend off) does not blend.
+@(private="file")
+cooked_material_look :: proc(layer:^Cooked_Vfx_Layer,cm:^cooked.Cooked_Material,kind:string,settings:json.Object,warns,limits:^[dynamic]string,allocator:mem.Allocator) {
+    info:=&layer.info
+    if cooked.cooked_material_distorts(cm) {
+        before:=info.blend
+        info.blend=.Distort
+        if !effect.particle_field_applies(info,"distortion") {
+            info.blend=before
+            append(limits,fmt.aprintf("%s distorts what is behind it: Mirai's mesh particles do not",cm.name,allocator=allocator))
+        }
+    }
+    motion:=cm.flipbook_motion
+    if motion.texture=="" || !effect.particle_field_applies(info,"flipbook_motion") || info.flipbook.x*info.flipbook.y<2 {return}
+    if kind=="sprite" && !jbool(settings["bSubImageBlend"],true) {
+        append(warns,fmt.aprintf("%s moves the frames of its flipbook by %s, which its sprites show one at a time; Mirai cross-fades them",cm.name,motion.parameter,allocator=allocator))
+        return
+    }
+    layer.flipbook_motion_path=strings.clone(motion.texture,allocator)
+    info.flipbook_motion_scale=motion.scale if motion.scaled else effect.PARTICLE_DEFAULTS.flipbook_motion_scale
+    if !motion.scaled {
+        append(warns,fmt.aprintf("%s: no parameter gives the strength of %s; its full value moves a texel %g tiles",cm.name,motion.parameter,info.flipbook_motion_scale,allocator=allocator))
+    }
+}
+
 // Builds a collision-free Slang identifier <= PARTICLE_NAME_BYTES-1 (63 bytes)
 // for a cooked Niagara Vfx program so info.program always matches its namespace.
 @(private="file")
@@ -464,14 +495,10 @@ write_ident :: proc(b:^strings.Builder,s:string) {
     }
 }
 
-// Converts NiagaraSpriteRendererProperties::BoundingGeometry (UV-space convex polygon points;
-// 4 or 8 per sub-image frame) into Mirai's [PARTICLE_CUTOUT_VERTICES][2]f32 cutout polygon.
-// Single-frame 3..8 vertex polygons pass through clamped to [0,1]; multi-frame arrays reduce to
-// the tight axis-aligned bounding rect across all frames so no flipbook frame is clipped.
-// Returns count=0 when degenerate or covering the full unit quad.
+// The cutout of a sprite from the X and Y of the points of its
+// BoundingGeometry (sprite_cutout).
 @(private)
 sprite_cutout_from_bounding_geometry :: proc(arr:json.Array) -> (verts:[effect.PARTICLE_CUTOUT_VERTICES][2]f32,count:u32) {
-    if len(arr)<3 {return}
     pts:=make([dynamic][2]f32,0,len(arr),context.temp_allocator)
     for item in arr {
         obj,ok:=item.(json.Object)
@@ -479,7 +506,22 @@ sprite_cutout_from_bounding_geometry :: proc(arr:json.Array) -> (verts:[effect.P
         x,ok_x:=jf32(obj["X"])
         y,ok_y:=jf32(obj["Y"])
         if !ok_x || !ok_y {continue}
-        append(&pts,[2]f32{clamp(x,0,1),clamp(y,0,1)})
+        append(&pts,[2]f32{x,y})
+    }
+    return sprite_cutout(pts[:])
+}
+
+// The cutout polygon of a sprite from the uv points of a convex polygon, 4 or
+// 8 for each sub-image of its flipbook. One of 3 to 8 points is kept, clamped
+// to [0,1]; more (several frames) give the rectangle that holds them all, so
+// that no frame is cut. Count 0 (the whole quad) for a degenerate polygon or
+// one that covers the quad. Points that are not finite are left out.
+@(private)
+sprite_cutout :: proc(points:[][2]f32) -> (verts:[effect.PARTICLE_CUTOUT_VERTICES][2]f32,count:u32) {
+    pts:=make([dynamic][2]f32,0,len(points),context.temp_allocator)
+    for p in points {
+        if math.is_nan(p.x) || math.is_nan(p.y) || math.is_inf(p.x) || math.is_inf(p.y) {continue}
+        append(&pts,[2]f32{clamp(p.x,0,1),clamp(p.y,0,1)})
     }
     if len(pts)<3 {return}
     lo,hi:=pts[0],pts[0]
@@ -489,7 +531,6 @@ sprite_cutout_from_bounding_geometry :: proc(arr:json.Array) -> (verts:[effect.P
     }
     if hi.x-lo.x<=1e-4 || hi.y-lo.y<=1e-4 {return}
     if len(pts)<=effect.PARTICLE_CUTOUT_VERTICES {
-        // Compute signed area; skip degenerate polygons and full unit quads.
         area:f32
         for i in 0..<len(pts) {
             a,b:=pts[i],pts[(i+1)%len(pts)]
@@ -500,7 +541,6 @@ sprite_cutout_from_bounding_geometry :: proc(arr:json.Array) -> (verts:[effect.P
         for p,i in pts {verts[i]=p}
         return verts,u32(len(pts))
     }
-    // Multi-frame flipbook BoundingGeometry: conservative union bounding rect over all frames.
     if lo.x<=1e-3 && lo.y<=1e-3 && hi.x>=0.999 && hi.y>=0.999 {return}
     verts[0]={lo.x,lo.y}
     verts[1]={hi.x,lo.y}

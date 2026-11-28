@@ -157,6 +157,7 @@ cooked_material_six_archetypes_roundtrip_and_compile_slang :: proc(t:^testing.T)
         want_two_sided:bool,
         want_sss:bool,
         want_dt:bool,
+        want_stylized:bool,
         want_snippets:[]string,
     }
     cases:=[]Case{
@@ -191,8 +192,7 @@ cooked_material_six_archetypes_roundtrip_and_compile_slang :: proc(t:^testing.T)
             json=`{"name":"MI_Hero_Toon","archetype":"toon","BlendMode":"BLEND_Opaque","ShadingModel":"MSM_DefaultLit",
                 "parameters":{"BaseColor":[0.9,0.25,0.2,1],"ShadowColor":[0.3,0.15,0.25,1],"ToonSteps":4,"SpecThreshold":0.7},
                 "textures":{"Diffuse":"/Game/T_Toon_D.T_Toon_D","Normal":"/Game/T_Toon_N.T_Toon_N"}}`,
-            want_arch=.Toon,want_alpha=.Opaque,
-            want_snippets={"//! mirai surface Cooked_Toon","spec_band","shadow_tint","floor(shade * steps"},
+            want_arch=.Stylized,want_alpha=.Opaque,want_stylized=true,
         },
         {
             label="glass",
@@ -225,6 +225,13 @@ cooked_material_six_archetypes_roundtrip_and_compile_slang :: proc(t:^testing.T)
         testing.expect_value(t,cm.info.two_sided,tc.want_two_sided)
         if tc.want_sss {testing.expectf(t,cm.info.subsurface.weight>0,"%s expected subsurface weight > 0",tc.label)}
         if tc.want_dt {testing.expectf(t,cm.info.diffuse_transmission.weight>0,"%s expected diffuse transmission > 0",tc.label)}
+        testing.expect_value(t,cm.info.stylized.enabled,tc.want_stylized)
+        if tc.want_stylized {
+            layers:=asset.material_layers(&cm.info)
+            testing.expectf(t,layers==asset.Material_Layers{.Stylized},"%s layers %v",tc.label,layers)
+            testing.expectf(t,cm.program_source=="" && cm.program_name=="" && base.text_get(cm.info.program[:])=="","%s needs no program",tc.label)
+            testing.expectf(t,cm.texture_paths[.Base_Color]!="" && cm.texture_paths[.Normal]!="","%s keeps its maps",tc.label)
+        }
         for snip in tc.want_snippets {
             testing.expectf(t,strings.contains(cm.program_source,snip),"%s missing %q in Slang:\n%s",tc.label,snip,cm.program_source)
         }
@@ -241,11 +248,59 @@ cooked_material_six_archetypes_roundtrip_and_compile_slang :: proc(t:^testing.T)
         asset.asset_close(&a)
         asset.types_destroy(&types)
         // Verify Slang compiles cleanly with Mirai's shader checker / slangc (must actually run).
-        if testing.expectf(t,cwd_err==nil,"cwd failed: %v",cwd_err) {
+        if !tc.want_stylized && testing.expectf(t,cwd_err==nil,"cwd failed: %v",cwd_err) {
             shader_path,_:=filepath.join({folder,fmt.tprintf("%s.slang",cm.program_name)},context.temp_allocator)
             _=os.write_entire_file(shader_path,transmute([]u8)cm.program_source)
             res:=shaders.program_check({root=root,project=folder,path=shader_path},context.temp_allocator)
             testing.expectf(t,res.error=="" && res.errors==0 && res.compiled,"%s Slang compile failed: %s %v",tc.label,res.error,res.diagnostics)
+        }
+    }
+}
+
+// The stylized layer of a cel material: softness from the ramp (softness, then sharpness, then
+// bands), shade from a tint or a shadow color over the base color, hostile values kept in range.
+@(test)
+stylized_softness_and_shade_come_from_the_cel_ramp :: proc(t:^testing.T) {
+    nan:=math.nan_f32()
+    inf:=math.inf_f32(1)
+    Case :: struct {
+        label:string,
+        scalars:[]Cooked_Scalar,
+        vectors:[]Cooked_Vector,
+        base:[3]f32,
+        softness:f32,
+        shade:[3]f32,
+    }
+    cases:=[]Case{
+        {label="defaults",base={1,1,1},softness=STYLIZED_HARD_EDGE,shade={1,1,1}},
+        {label="one band",scalars={{name="ToonSteps",value=1}},base={1,1,1},softness=STYLIZED_HARD_EDGE,shade={1,1,1}},
+        {label="two bands",scalars={{name="ToonSteps",value=2}},base={1,1,1},softness=STYLIZED_HARD_EDGE,shade={1,1,1}},
+        {label="six bands",scalars={{name="CelBands",value=6}},base={1,1,1},softness=0.5,shade={1,1,1}},
+        {label="ten bands",scalars={{name="RampSteps",value=10}},base={1,1,1},softness=1,shade={1,1,1}},
+        {label="huge bands",scalars={{name="ToonSteps",value=1e30}},base={1,1,1},softness=1,shade={1,1,1}},
+        {label="infinite bands",scalars={{name="ToonSteps",value=inf}},base={1,1,1},softness=STYLIZED_HARD_EDGE,shade={1,1,1}},
+        {label="negative bands",scalars={{name="ToonSteps",value=-3}},base={1,1,1},softness=STYLIZED_HARD_EDGE,shade={1,1,1}},
+        {label="nan bands",scalars={{name="ToonSteps",value=nan}},base={1,1,1},softness=STYLIZED_HARD_EDGE,shade={1,1,1}},
+        {label="smooth ramp",scalars={{name="RampSmoothness",value=0.3},{name="ToonSteps",value=2}},base={1,1,1},softness=0.3,shade={1,1,1}},
+        {label="softness over range",scalars={{name="ToonSoftness",value=7}},base={1,1,1},softness=1,shade={1,1,1}},
+        {label="negative softness",scalars={{name="ShadowSoftness",value=-1}},base={1,1,1},softness=0,shade={1,1,1}},
+        {label="sharp ramp",scalars={{name="RampSharpness",value=0.9}},base={1,1,1},softness=0.1,shade={1,1,1}},
+        {label="nan sharpness falls to bands",scalars={{name="ToonSharpness",value=nan},{name="CelBands",value=6}},base={1,1,1},softness=0.5,shade={1,1,1}},
+        {label="shadow color over base",vectors={{name="ShadowColor",value={0.45,0.125,0.5,1}}},base={0.9,0.25,0.5},softness=STYLIZED_HARD_EDGE,shade={0.5,0.5,1}},
+        {label="shadow color brighter than base",vectors={{name="ToonShadowColor",value={2,0.5,0,1}}},base={0.5,0,0.5},softness=STYLIZED_HARD_EDGE,shade={1,1,0}},
+        {label="hostile shadow color",vectors={{name="ShadowColor",value={nan,-4,1e30,1}}},base={1,1,1},softness=STYLIZED_HARD_EDGE,shade={1,0,1}},
+        {label="tint as it is",vectors={{name="ShadowTint",value={0.45,0.4,0.7,1}},{name="ShadowColor",value={0,0,0,1}}},base={0.2,0.2,0.2},softness=STYLIZED_HARD_EDGE,shade={0.45,0.4,0.7}},
+        {label="hostile tint",vectors={{name="ShadeTint",value={inf,nan,-1,1}}},base={1,1,1},softness=STYLIZED_HARD_EDGE,shade={1,1,0}},
+    }
+    for tc in cases {
+        m:Cooked_Material
+        m.scalars,m.vectors=tc.scalars,tc.vectors
+        m.info.base_color=tc.base
+        st:=stylized_from_ramp(&m)
+        testing.expectf(t,st.enabled,"%s: enabled",tc.label)
+        testing.expectf(t,abs(st.softness-tc.softness)<1e-5,"%s: softness %v, want %v",tc.label,st.softness,tc.softness)
+        for c in 0..<3 {
+            testing.expectf(t,abs(st.shade[c]-tc.shade[c])<1e-5,"%s: shade %v, want %v",tc.label,st.shade,tc.shade)
         }
     }
 }
@@ -291,7 +346,7 @@ cooked_review_invariants_and_zero_leaks :: proc(t:^testing.T) {
     testing.expect(t,!strings.contains(cm_fol.program_source,"s.alpha = masks.r"))
     testing.expect(t,!strings.contains(cm_fol.program_source,"dot(ctx.normal, ctx.vertex_normal)"))
 
-    // Toon & Glass emit honest notes without fake dot(n, vertex_normal) view hacks or 0.15 emission.
+    // Glass emits honest notes without fake dot(n, vertex_normal) view hacks or 0.15 emission.
     glass_json:=`{"name":"MI_CleanGlass","archetype":"glass","parameters":{"IOR":1.52,"FresnelExponent":4.0}}`
     cm_glass,g_err:=cooked_material_parse(glass_json)
     defer cooked_material_destroy(&cm_glass)
@@ -299,12 +354,23 @@ cooked_review_invariants_and_zero_leaks :: proc(t:^testing.T) {
     testing.expect(t,!strings.contains(cm_glass.program_source,"dot(n, normalize(ctx.vertex_normal))"))
     testing.expect(t,!strings.contains(cm_glass.program_source,"s.emission"))
 
-    toon_json:=`{"name":"MI_CleanToon","archetype":"toon"}`
-    cm_toon,t_err:=cooked_material_parse(toon_json)
-    defer cooked_material_destroy(&cm_toon)
-    testing.expect(t,t_err==nil && len(cm_toon.notes)>0)
-    testing.expect(t,!strings.contains(cm_toon.program_source,"dot(n, normalize(ctx.vertex_normal))"))
-    testing.expect(t,!strings.contains(cm_toon.program_source,"s.emission"))
+    // A cel material is Mirai's stylized layer, never light quantized in a program: its spec band
+    // and its bands past one edge are notes; a clean one has none.
+    Toon_Case :: struct {json:string,arch:Material_Archetype,notes:int}
+    toon_cases:=[]Toon_Case{
+        {`{"name":"MI_CleanToon","archetype":"toon"}`,.Stylized,0},
+        {`{"name":"MI_Hero","StaticSwitches":{"CelShading":true},"parameters":{"ToonSteps":4,"SpecThreshold":0.7}}`,.Stylized,2},
+        {`{"name":"MI_Hero_Toon","parameters":{"ToonSteps":2}}`,.Stylized,0},
+        {`{"name":"MI_Outline_Toon","ShadingModel":"MSM_Unlit"}`,.Standard_SMR,0},
+    }
+    for tc in toon_cases {
+        cm_toon,t_err:=cooked_material_parse(tc.json)
+        testing.expectf(t,t_err==nil,"%s: %v",tc.json,t_err)
+        testing.expectf(t,cm_toon.archetype==tc.arch && len(cm_toon.notes)==tc.notes,"%s: %v with notes %v",tc.json,cm_toon.archetype,cm_toon.notes)
+        testing.expect_value(t,cm_toon.info.stylized.enabled,tc.arch==.Stylized)
+        testing.expect(t,!strings.contains(cm_toon.program_source,"floor(shade"))
+        cooked_material_destroy(&cm_toon)
+    }
 
     // Bind textures into both Material_Info.maps and program_parameters and round-trip .mat v6.
     resolver :: proc(path:string,user:rawptr) -> base.Asset_Id {
@@ -493,4 +559,58 @@ cooked_material_takes_only_what_the_instance_sets :: proc(t:^testing.T) {
     _,bad=leaves_err.?
     if !testing.expect(t,!bad) {return}
     testing.expect_value(t,leaves.info.base_color,[3]f32{0.5,0.4,0.45})
+}
+
+// A material keeps what ue5parse says of its refraction and of the motion
+// vectors of its flipbook, and whether it distorts: blended, its Refraction
+// connected or saying it distorts, with a method other than None. A blended
+// lit layer lit through a volume has no highlight, and through one without
+// its direction lets half of what it scatters through; one shaded per pixel
+// keeps its highlight.
+@(test)
+cooked_material_keeps_refraction_motion_and_translucent_light :: proc(t:^testing.T) {
+    Case :: struct {
+        name,json:string,
+        distorts:bool,
+        method:string,
+        motion,scale_parameter:string,
+        scale:f32,
+        scaled:bool,
+        lighting:string,
+        specular:f32,     // specular_factor
+        transmission:f32, // diffuse_transmission.weight
+    }
+    cases:=[?]Case{
+        {name="refracts",json=`{"Name":"M_A","BlendMode":"BLEND_Translucent","ShadingModel":"MSM_Unlit","Refraction":{"Connected":true,"UsesDistortion":false,"Method":"ERefractionMode::RM_IndexOfRefraction","DepthBias":2}}`,
+            distorts=true,method="RM_IndexOfRefraction",specular=1},
+        {name="flag",json=`{"Name":"M_A","BlendMode":"BLEND_Additive","ShadingModel":"MSM_Unlit","Refraction":{"Connected":false,"UsesDistortion":true,"Method":"ERefractionMode::RM_PixelNormalOffset"}}`,
+            distorts=true,method="RM_PixelNormalOffset",specular=1},
+        {name="none",json=`{"Name":"M_A","BlendMode":"BLEND_Translucent","ShadingModel":"MSM_Unlit","Refraction":{"Connected":true,"Method":"ERefractionMode::RM_None"}}`,
+            method="RM_None",specular=1},
+        {name="opaque",json=`{"Name":"M_A","BlendMode":"BLEND_Opaque","Refraction":{"Connected":true,"Method":"ERefractionMode::RM_IndexOfRefraction"}}`,
+            method="RM_IndexOfRefraction",specular=1},
+        {name="motion",json=`{"Name":"M_A","BlendMode":"BLEND_Translucent","ShadingModel":"MSM_Unlit","FlipbookMotion":{"Parameter":"MV","Texture":"/Game/T_MV.T_MV","ScaleParameter":"MV Strength","Scale":0.04}}`,
+            motion="/Game/T_MV.T_MV",scale_parameter="MV Strength",scale=0.04,scaled=true,specular=1},
+        {name="motion unscaled",json=`{"Name":"M_A","BlendMode":"BLEND_Translucent","ShadingModel":"MSM_Unlit","FlipbookMotion":{"Parameter":"MV","Texture":"/Game/T_MV.T_MV"}}`,
+            motion="/Game/T_MV.T_MV",scale=1,specular=1},
+        {name="per pixel",json=`{"Name":"M_A","BlendMode":"BLEND_Translucent","TranslucencyLightingMode":"ETranslucencyLightingMode::TLM_SurfacePerPixelLighting"}`,
+            lighting="TLM_SurfacePerPixelLighting",specular=1},
+        {name="volume",json=`{"Name":"M_A","BlendMode":"BLEND_Translucent","TranslucencyLightingMode":"TLM_VolumetricDirectional"}`,
+            lighting="TLM_VolumetricDirectional"},
+        {name="around",json=`{"Name":"M_A","BlendMode":"BLEND_Translucent","TranslucencyLightingMode":"TLM_VolumetricNonDirectional"}`,
+            lighting="TLM_VolumetricNonDirectional",transmission=0.5},
+        {name="opaque lighting",json=`{"Name":"M_A","BlendMode":"BLEND_Opaque","TranslucencyLightingMode":"TLM_VolumetricNonDirectional"}`,
+            lighting="TLM_VolumetricNonDirectional",specular=1},
+    }
+    for c in cases {
+        m,err:=cooked_material_parse(c.json)
+        defer cooked_material_destroy(&m)
+        if !testing.expectf(t,err==nil,"%s: %v",c.name,err) {continue}
+        testing.expectf(t,cooked_material_distorts(&m)==c.distorts && m.refraction.method==c.method,"%s: %v",c.name,m.refraction)
+        motion:=m.flipbook_motion
+        testing.expectf(t,motion.texture==c.motion && motion.scale_parameter==c.scale_parameter && motion.scale==c.scale && motion.scaled==c.scaled,"%s: %v",c.name,motion)
+        testing.expectf(t,m.translucency_lighting==c.lighting,"%s: %q",c.name,m.translucency_lighting)
+        testing.expectf(t,m.info.specular_factor==c.specular && m.info.diffuse_transmission.weight==c.transmission,"%s: specular %v, transmission %v",
+            c.name,m.info.specular_factor,m.info.diffuse_transmission.weight)
+    }
 }

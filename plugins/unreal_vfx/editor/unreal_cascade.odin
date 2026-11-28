@@ -48,6 +48,8 @@ cascade_system :: proc(c:^unreal_scene.Context,system:level.Ref,label:string) ->
             case:append(&left,class)
             }
         }
+        // Once what draws the particles is known; a _Blend interpolation blends each sub-image into the next.
+        if required,ok:=object_at(d,lod,"RequiredModule");ok {material_set(c,info,required,"Material",strings.has_suffix(life.method,"_Blend"))}
         for module in objects_at(d,lod,"Modules") {
             if enabled,_:=level.bool_of(d,module,"bEnabled",true);!enabled {continue}
             class:=strings.trim_suffix(class_name(d,module),"_Seeded")
@@ -83,7 +85,6 @@ Cascade_Life :: struct {
 cascade_required :: proc(c:^unreal_scene.Context,e:^Unreal_Emitter,required:level.Ref,life:^Cascade_Life) {
     d:=c.d
     info:=&e.info
-    material_set(c,info,required,"Material")
     duration:=max(real(d,required,"EmitterDuration",1),0)
     if ranged,_:=level.bool_of(d,required,"bEmitterDurationUseRange",false);ranged {
         low:=max(real(d,required,"EmitterDurationLow",0),0)

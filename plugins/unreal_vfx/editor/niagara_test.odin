@@ -151,3 +151,60 @@ niagara_data_interfaces_are_named_as_their_hlsl_calls_them :: proc(t:^testing.T)
     if !testing.expectf(t,len(w.problems)==1,"%v",w.problems) {return}
     testing.expectf(t,strings.has_prefix(w.problems[0],"Emitter.VectorField32 "),"%s",w.problems[0])
 }
+
+// A sprite renderer cuts its sprites by the polygon of its Custom CutoutMode,
+// as the cutouts of a cooked one are; one made from a texture is derived data
+// an editor package does not keep, and draws whole. It blends its sub-images
+// unless it says not to, or was saved before Niagara blended them unless told.
+@(test)
+niagara_sprite_renderers_give_their_cutout_and_sub_image_blend :: proc(t:^testing.T) {
+    Case :: struct {
+        name:string,
+        version:i32,       // of Niagara
+        mode:string,       // CutoutMode; "" not saved
+        vertices:[][2]f32, // CutoutCustomVertices
+        blend:Maybe(bool), // bSubImageBlend; nil not saved
+        count:u32,
+        blends:bool,
+    }
+    DIAMOND :: [][2]f32{{0.5,0},{1,0.5},{0.5,1},{0,0.5}}
+    cases:=[?]Case{
+        {name="custom",version=NIAGARA_SUB_IMAGE_BLEND_BY_DEFAULT,mode="ENiagaraSpriteCutoutMode::Custom",vertices=DIAMOND,count=4,blends=true},
+        {name="texture",version=NIAGARA_SUB_IMAGE_BLEND_BY_DEFAULT,mode="ENiagaraSpriteCutoutMode::Texture",vertices=DIAMOND,blends=true},
+        {name="none",version=NIAGARA_SUB_IMAGE_BLEND_BY_DEFAULT,vertices=DIAMOND,blend=false},
+        {name="whole quad",version=NIAGARA_SUB_IMAGE_BLEND_BY_DEFAULT,mode="ENiagaraSpriteCutoutMode::Custom",vertices={{0,0},{1,0},{1,1},{0,1}},blends=true},
+        {name="old",version=NIAGARA_SUB_IMAGE_BLEND_BY_DEFAULT-1},
+        {name="old blends",version=NIAGARA_SUB_IMAGE_BLEND_BY_DEFAULT-1,blend=true,blends=true},
+    }
+    for c in cases {
+        w:=fixture.writer_make({package_name="/Game/FX/NS_Cutout",versions={{NIAGARA_VERSION,c.version}}})
+        props:=fixture.bytes_make()
+        if c.mode!="" {fixture.enum_property(&props,&w,"CutoutMode","ENiagaraSpriteCutoutMode",c.mode)}
+        if len(c.vertices)>0 {
+            verts:=fixture.bytes_make()
+            for v in c.vertices {fixture.put_f32(&verts,v.x);fixture.put_f32(&verts,v.y)}
+            inner:=fixture.bytes_make()
+            fixture.tag(&inner,&w,"CutoutCustomVertices","StructProperty",len(verts.data),{struct_name="Vector2f"})
+            fixture.tag(&props,&w,"CutoutCustomVertices","ArrayProperty",4+len(inner.data)+len(verts.data),{inner="StructProperty"})
+            fixture.put_u32(&props,u32(len(c.vertices)))
+            fixture.put_bytes(&props,inner.data[:])
+            fixture.put_bytes(&props,verts.data[:])
+        }
+        if blend,saved:=c.blend.?;saved {fixture.bool_property(&props,&w,"bSubImageBlend",blend)}
+        fixture.none(&props,&w)
+        fixture.put_u32(&props,0)
+        renderer:=fixture.export_add(&w,{class=fixture.script_class(&w,"/Script/Niagara","NiagaraSpriteRendererProperties"),name="Sprites",data=props.data[:]})
+        p,error:=unreal.package_open(fixture.package_bytes(&w),context.temp_allocator)
+        if !testing.expectf(t,error.code==.None,"%s: %v",c.name,error) {continue}
+        lib:level.Library
+        level.library_init(&lib,nil,context.temp_allocator)
+        index,_:=level.library_add(&lib,"/Game/FX/NS_Cutout",&p)
+        d:=level.Document{library=&lib,allocator=context.temp_allocator}
+        d.properties.allocator,d.templates.allocator,d.by_ref.allocator=context.temp_allocator,context.temp_allocator,context.temp_allocator
+        ref:=level.Ref{i32(index),unreal.Object_Ref(renderer)}
+        verts,count:=niagara_sprite_cutout(&d,ref)
+        testing.expectf(t,count==c.count,"%s: %d vertices",c.name,count)
+        if count==4 {testing.expectf(t,verts[0]=={0.5,0} && verts[2]=={0.5,1},"%s: %v",c.name,verts)}
+        testing.expectf(t,niagara_sub_image_blend(&d,ref)==c.blends,"%s: blends %v",c.name,!c.blends)
+    }
+}
