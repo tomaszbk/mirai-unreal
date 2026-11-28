@@ -30,6 +30,9 @@ Emitter :: struct {
     landscape:bool,        // a landscape whole: it reads what the pieces of its terrain give (Unreal_Landscape)
     duals:[]bool,          // of each node: a value with its derivatives (mirai_dual.slang)
     exact:bool,            // the samples take the derivatives the program carries, not those of the quad
+    sky:bool,              // a Sky program: the context is a function of the direction (sky_program)
+    dome:Sky_View,         // of a Sky program: the dome it is seen inside
+    uvs:Sky_UVs,           // of a Sky program: how the dome lays its uv sets
     failed:string,
 }
 
@@ -129,14 +132,21 @@ Carry :: enum u8 {
 }
 
 @(private)
-carry_of :: proc(op:Op,landscape:bool) -> Carry {
+carry_of :: proc(op:Op,landscape:bool,sky:bool) -> Carry {
+    // What a dome gives is a function of the direction, or the same everywhere.
+    if sky {
+        #partial switch op {
+        case .UV,.World_Position,.Camera_Vector,.Vertex_Normal,.Pixel_Normal:return .Source
+        case .Vertex_Color,.Vertex_Tangent,.Vertex_Bitangent,.Pixel_Depth,.Camera_Position,.Sun_Direction:return .Zero
+        }
+    }
     #partial switch op {
     case .UV,.World_Position,.Screen_Position:return .Source
     // The normal of a landscape whole is that of the maps of its terrain.
     case .Vertex_Normal:return landscape?.Opaque:.Source
     case .Constant,.Parameter,.Texture,.Texture_Size,.Time,.Origin,.Object_Position,.Object_Radius,.Actor_Position,
          .Object_Axis,.Object_Bounds,.Screen_Size,.Per_Instance_Random,.Two_Sided_Sign,.Particle_Data,.Particle_Random,
-         .Particle_Radius,.Arguments,.Floor,.Ceil,.Round,.Trunc,.Sign,.Step,.Less,.Less_Equal:
+         .Particle_Radius,.Sun_Direction,.Arguments,.Floor,.Ceil,.Round,.Trunc,.Sign,.Step,.Less,.Less_Equal:
         return .Zero
     case .Sample,.Sample_Grad,.Texture_Read,.Noise,.Vector_Noise,.Custom,.Custom_Output,.Vertex_Color,.Vertex_Tangent,
          .Vertex_Bitangent,.Pixel_Normal,.Layer_Weight,.Pixel_Depth,.Scene_Depth,.Camera_Vector,.Camera_Position,.Fresnel,.Ddx,.Ddy:
@@ -201,7 +211,7 @@ gradients_plan :: proc(m:^Emitter) -> (reasons:[]string) {
     for n:=count-1;n>=0;n-=1 {
         if !need[n] {continue}
         node:=g.nodes[n]
-        switch carry_of(node.op,m.landscape) {
+        switch carry_of(node.op,m.landscape,m.sky) {
         case .Zero,.Source:continue
         case .Opaque:
             add(&found,fmt.tprintf("its coordinates read %s, whose derivatives it cannot carry",opaque_name(g,u32(n))))
@@ -213,7 +223,7 @@ gradients_plan :: proc(m:^Emitter) -> (reasons:[]string) {
     }
     if len(found)>0 {return found[:]}
     for &node,n in g.nodes {
-        switch carry_of(node.op,m.landscape) {
+        switch carry_of(node.op,m.landscape,m.sky) {
         case .Source:varies[n]=true
         case .Chain:
             first:=node.op==.Select || node.op==.Gate?1:0
@@ -233,6 +243,12 @@ dual_line_emit :: proc(m:^Emitter,n:u32,indent:string) {
     w:=node.width
     a,b,c:=node.args[0],node.args[1],node.args[2]
     code:string
+    if m.sky {
+        if source,given:=sky_source(m,node);given {
+            fmt.sbprintf(&m.body,"%s%s v%d=%s;\n",indent,dual_type(w),n,source)
+            return
+        }
+    }
     #partial switch node.op {
     case .UV:code=node.index==1?"mirai_uv1(ctx)":"mirai_uv0(ctx)"
     case .World_Position:code="unreal_point(mirai_world_position(ctx))"
@@ -388,6 +404,12 @@ line_emit :: proc(m:^Emitter,n:u32,indent:string) {
     w:=node.width
     a,b,c:=node.args[0],node.args[1],node.args[2]
     code:string
+    if m.sky {
+        if given,ok:=sky_context(m,node);ok {
+            fmt.sbprintf(&m.body,"%s%s v%d=%s;\n",indent,type_name(w),n,given)
+            return
+        }
+    }
     #partial switch node.op {
     case .Noise:
         s:=m.g.noises[node.index]
@@ -417,6 +439,9 @@ line_emit :: proc(m:^Emitter,n:u32,indent:string) {
         switch {
         case node.op==.Sample_Grad:
             sampled=fmt.tprintf("mirai_sample_texture_grad(%s,%s,%s.xy,%s.zw)",operand(m,a),operand(m,b),operand(m,c),operand(m,c))
+        // A sky is drawn texel by texel, with no quad: by its derivatives or at the finest level.
+        case m.sky && m.exact:sampled=fmt.tprintf("unreal_sample_sky(%s,%s)",operand(m,a),dual_operand(m,b,2))
+        case m.sky:sampled=fmt.tprintf("mirai_sample_texture_level(%s,%s,0.0)",operand(m,a),operand(m,b))
         case m.exact:
             sampled=fmt.tprintf("mirai_sample_texture(ctx,%s,%s)",operand(m,a),dual_operand(m,b,2))
         case:
@@ -428,6 +453,7 @@ line_emit :: proc(m:^Emitter,n:u32,indent:string) {
     // The derivatives a value carries; without them, those of the quad.
     case .Ddx,.Ddy:
         switch {
+        case !m.exact && m.sky:code=literal({},w)
         case !m.exact:code=fmt.tprintf("%s(%s)",node.op==.Ddx?"ddx":"ddy",operand(m,a))
         case m.duals[a]:code=fmt.tprintf("v%d.%s",a,node.op==.Ddx?"dx":"dy")
         case:code=literal({},w)
@@ -464,7 +490,7 @@ line_emit :: proc(m:^Emitter,n:u32,indent:string) {
     case .Fresnel:
         base_expr:=a!=NONE?operand(m,a,1):float_text(node.value.x)
         exp_expr:=b!=NONE?operand(m,b,1):"5.0"
-        norm_expr:=c!=NONE?operand(m,c,3):"unreal_vector(ctx.normal)"
+        norm_expr:=c!=NONE?operand(m,c,3):(m.sky?"unreal_sky_view(ctx).value":"unreal_vector(ctx.normal)")
         code=fmt.tprintf("unreal_fresnel(ctx,%s,%s,%s)",base_expr,exp_expr,norm_expr)
     case .Vertex_Color:code="ctx.vertex_color"
     case .Object_Position:code="unreal_point(ctx.object_center)"
@@ -704,37 +730,53 @@ program_build :: proc(t:^Translated_Material,e:^Evaluator,base_color,alpha,metal
         if landscape {strings.write_string(b,"    unreal_landscape_paint(s,landscape);\n")}
     }
     if alpha!=NONE {set(b,&m,"alpha",alpha,1)}
+    for emitted,n in m.emitted {if emitted && g.nodes[n].op==.Vertex_Color {t.vertex_colors=.Program}}
+    helpers:=landscape?strings.concatenate({PROGRAM_HELPERS,LANDSCAPE_HELPERS},context.temp_allocator):PROGRAM_HELPERS
+    t.program=program_text(&m,"surface",identifier(t.material,"Unreal_"),t.material,landscape?"terrain_surface.slang":"",helpers,
+        "Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {\n    Mirai_Surface s=mirai_surface_default(ctx);\n","    return s;\n",out)
+    asset.text_set(t.info.program[:],t.program.name)
+    // A program replaces the maps of the standard model but the normal map.
+    for &image,kind in t.images {if kind!=.Normal {image=MAP_NONE}}
+    normal_transform:=asset.material_maps(&t.info.maps)[.Normal]
+    t.info.maps=asset.MATERIAL_DEFAULTS.maps
+    asset.material_maps(&t.info.maps)[.Normal]=normal_transform
+}
+
+// The program of domain written from the body m emitted: its parameters as
+// `//! parameter` lines, Unreal's noise, the includes and the functions of
+// the custom HLSL its nodes read (include: one more, "" none), and in its
+// namespace its Parameters, helpers, then open, the body and close as its
+// evaluate. It is named prefix and a hash of what it computes.
+@(private)
+program_text :: proc(m:^Emitter,domain,prefix,material,include,helpers,open,close:string,allocator:=context.allocator) -> Program {
+    g:=m.g
     body:=strings.to_string(m.body)
-    // Unreal's noise and the functions of its custom HLSL.
     functions:=strings.builder_make(context.temp_allocator)
     unreal_shared:=false
     customs:=false
     includes:=make([dynamic]string,context.temp_allocator)
-    if landscape {append(&includes,"terrain_surface.slang")}
+    if include!="" {append(&includes,include)}
     for emitted,n in m.emitted {
         if !emitted {continue}
         #partial switch g.nodes[n].op {
-        case .Vertex_Color:t.vertex_colors=.Program
         case .Noise,.Vector_Noise:unreal_shared=true
         case .Texture_Read:
-            include:=g.textures[g.nodes[n].index].read.include
-            if include!="" && !slice.contains(includes[:],include) {append(&includes,include)}
+            read:=g.textures[g.nodes[n].index].read.include
+            if read!="" && !slice.contains(includes[:],read) {append(&includes,read)}
         case .Custom:
             unreal_shared,customs=true,true
-            custom_function(&functions,&m,u32(n))
+            custom_function(&functions,m,u32(n))
         }
     }
-
-    // The name of the program: the material and what the program computes.
     signature:=strings.builder_make(context.temp_allocator)
     for p in m.parameters {fmt.sbprintf(&signature,"%s:%v:%d;",p.name,p.kind,p.components)}
     strings.write_string(&signature,strings.to_string(functions))
     strings.write_string(&signature,body)
     hash:=base.hash64(transmute([]u8)strings.to_string(signature))
-    name:=fmt.aprintf("%s_%08x",identifier(t.material,"Unreal_"),u32(hash),allocator=out)
+    name:=fmt.aprintf("%s_%08x",prefix,u32(hash),allocator=allocator)
 
-    source:=strings.builder_make(out)
-    fmt.sbprintf(&source,"//! mirai surface %s\n",name)
+    source:=strings.builder_make(allocator)
+    fmt.sbprintf(&source,"//! mirai %s %s\n",domain,name)
     for p in m.parameters {
         if p.piece {
             for q in PIECE_PARAMETERS {if q.name==p.name {fmt.sbprintf(&source,"//! parameter %s %s\n",q.name,q.declaration)}}
@@ -757,26 +799,20 @@ program_build :: proc(t:^Translated_Material,e:^Evaluator,base_color,alpha,metal
         }
         strings.write_string(&source,"}\n")
     }
-    fmt.sbprintf(&source,"// Translated from the Unreal material %s.\n",t.material)
+    fmt.sbprintf(&source,"// Translated from the Unreal material %s.\n",material)
     if unreal_shared {strings.write_string(&source,"#include \"unreal_noise.slang\"\n")}
-    for include in includes {fmt.sbprintf(&source,"#include \"%s\"\n",include)}
-    if customs {strings.write_string(&source,CUSTOM_PRELUDE)}
+    for each in includes {fmt.sbprintf(&source,"#include \"%s\"\n",each)}
+    if customs {strings.write_string(&source,m.sky?SKY_CUSTOM_PRELUDE:CUSTOM_PRELUDE)}
     fmt.sbprintf(&source,"namespace %s {{\nstruct Parameters {{",name)
     for p in m.parameters {fmt.sbprintf(&source,"%s %s;",p.kind==.Texture?"uint":type_name(p.components),p.name)}
     strings.write_string(&source,"};\n")
-    strings.write_string(&source,PROGRAM_HELPERS)
-    if landscape {strings.write_string(&source,LANDSCAPE_HELPERS)}
+    strings.write_string(&source,helpers)
     strings.write_string(&source,strings.to_string(functions))
-    strings.write_string(&source,"Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {\n    Mirai_Surface s=mirai_surface_default(ctx);\n")
+    strings.write_string(&source,open)
     strings.write_string(&source,body)
-    strings.write_string(&source,"    return s;\n}\n}\n")
-    t.program={name=name,source=strings.to_string(source),parameters=m.parameters[:]}
-    asset.text_set(t.info.program[:],name)
-    // A program replaces the maps of the standard model but the normal map.
-    for &image,kind in t.images {if kind!=.Normal {image=MAP_NONE}}
-    normal_transform:=asset.material_maps(&t.info.maps)[.Normal]
-    t.info.maps=asset.MATERIAL_DEFAULTS.maps
-    asset.material_maps(&t.info.maps)[.Normal]=normal_transform
+    strings.write_string(&source,close)
+    strings.write_string(&source,"}\n}\n")
+    return {name=name,source=strings.to_string(source),parameters=m.parameters[:]}
 }
 
 // What the terrain that shows a landscape gives each of its pieces
@@ -807,7 +843,7 @@ custom_function :: proc(b:^strings.Builder,m:^Emitter,n:u32) {
     node:=g.nodes[n]
     code:=g.customs[node.index]
     params:=strings.builder_make(context.temp_allocator)
-    strings.write_string(&params,"Mirai_Surface_Context ctx")
+    strings.write_string(&params,m.sky?"Mirai_Sky_Context ctx":"Mirai_Surface_Context ctx")
     i:=0
     for list:=node.args[0];list!=NONE;list=g.nodes[list].args[1] {
         value:=g.nodes[g.nodes[list].args[0]]

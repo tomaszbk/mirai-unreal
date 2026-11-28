@@ -639,6 +639,12 @@ expression_build :: proc(e:^Evaluator,o:Object,output:i32,scope:i32) -> Value {
         // reflect(-V, N) = 2 * dot(N, V) * N - V
         two_ndv:=binary(g,.Mul,scalar(g,2),binary(g,.Dot,n,v))
         return nodes(binary(g,.Sub,binary(g,.Mul,n,two_ndv),v))
+    // Towards the sun of the atmosphere: a sky sees Mirai's sun.
+    case "SkyAtmosphereLightDirection","AtmosphericLightVector","MainDirectionalLight":
+        if !e.seen_from_eye {return untranslated(e,o,"not translated")}
+        if kind=="MainDirectionalLight" && output!=1 {return untranslated(e,o,"the illuminance of the sun: a Mirai sky sees only its direction")}
+        if kind=="SkyAtmosphereLightDirection" && prop_int(o,"LightIndex",0)!=0 {return untranslated(e,o,"a second light of the atmosphere: Mirai has one sun")}
+        return nodes(context_value(g,.Sun_Direction,3))
     case "CameraPositionWS":
         if e.seen_from_eye {return nodes(world_place(e,.Camera_Position))}
         // The eye of that view: along the normal, as far as the view sees the point.

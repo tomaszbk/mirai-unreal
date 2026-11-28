@@ -1,14 +1,17 @@
 package material
 
+import "core:fmt"
 import "core:math"
 import "core:slice"
 import "core:strings"
 
 // What an unlit material shows on the inside of a dome, seen from the centre
-// of the dome: the emission of its graph run on the CPU at the points where
-// directions from that centre meet the dome, for an importer that turns a
-// dome into the image of a sky. The view of each point is the direction it
-// is seen along, time is 0 and its textures are read as the caller reads
+// of the dome, for an importer that turns a dome into the sky: the emission
+// of its graph run on the CPU at the points where directions from that
+// centre meet the dome, an image of the sky; or, where only a program
+// computes it (noise, HLSL, derivatives, the sun), a Sky program that draws
+// it per direction (sky_program). The view of each point is the direction it
+// is seen along and time is 0; the CPU reads its textures as the caller reads
 // them (white where it does not).
 
 // A point of a dome as the sky reads it, in the world: Unreal's axes and
@@ -38,7 +41,8 @@ Sky_Graph :: struct {
     widest:int,        // texels across the widest texture it samples; 0: none
     moving:bool,       // it changes with time: what it shows at 0
     instance:[]string, // the parameters it reads that an instance of the chain sets, each once
-    why:string,        // why it cannot run on the CPU; "" when it can
+    program:bool,      // only a program computes it: sky_program, not sky_shade
+    why:string,        // why neither the CPU nor a program shows it; "" when one does
 }
 
 // The emission of material as sky_shade runs it, with the textures it
@@ -70,11 +74,10 @@ sky_graph :: proc(lib:^Library,material:Object,textures:=Offset_Textures{},alloc
     s.order=slice.clone(nodes_under(&s.g,{s.root}),allocator)
     for n in s.order {
         #partial switch s.g.nodes[n].op {
-        case .Noise,.Vector_Noise,.Custom,.Custom_Output,.Arguments,.Texture_Read,.Ddx,.Ddy,.Sample_Grad,.Texture_Size:
-            s.why="it reads noise, HLSL or derivatives that only a program computes"
-            return
-        case .Screen_Position,.Screen_Size,.Scene_Depth,.Layer_Weight,.Particle_Data,.Particle_Radius:
-            s.why="it reads the image of the view or what only a terrain or a particle gives"
+        case .Noise,.Vector_Noise,.Custom,.Custom_Output,.Arguments,.Ddx,.Ddy,.Sample_Grad,.Texture_Size,.Sun_Direction:
+            s.program=true
+        case .Screen_Position,.Screen_Size,.Scene_Depth,.Layer_Weight,.Particle_Data,.Particle_Radius,.Texture_Read:
+            s.why="it reads the image of the view, what only a terrain or a particle gives, or a texture the game writes as it runs"
             return
         }
     }
@@ -103,7 +106,7 @@ sky_graph :: proc(lib:^Library,material:Object,textures:=Offset_Textures{},alloc
 // The emission of s at each point of dome, into out (as long as points), at
 // time 0, each seen from the eye of the dome.
 sky_shade :: proc(s:^Sky_Graph,dome:Sky_View,points:[]Sky_Point,out:[][3]f32) {
-    if s.why!="" || s.root==NONE {return}
+    if s.why!="" || s.program || s.root==NONE {return}
     g:=&s.g
     values:=make([][4]f32,len(g.nodes),context.temp_allocator)
     texel:Texel_Context
@@ -158,3 +161,155 @@ sky_shade :: proc(s:^Sky_Graph,dome:Sky_View,points:[]Sky_Point,out:[][3]f32) {
         for c in 0..<3 {out[i][c]=emitted[c]<1e30 && emitted[c]>0?emitted[c]:0}
     }
 }
+
+// How a dome lays each of its uv sets over the sky: by latitude and
+// longitude as an image of the sky lies, turned about up by its turn, or not.
+Sky_UVs :: struct {
+    lat_long:Unreal_UV_Sets,
+    turns:[UNREAL_UV_SETS]f32, // radians
+}
+
+// The Sky program (`//! mirai sky`) that draws what s shows in each
+// direction from the centre of dome, for a graph only a program computes.
+// What the dome gives is a function of the direction: the point along it at
+// the radius of the dome, seen from its centre, which the normal faces; the
+// uv laid by latitude and longitude as uvs says; white vertex colors; the
+// sun of the sky; time 0. Under the horizon the sky goes toward below.rgb by
+// below.a. Named after material. notes say what is approximated; why, when no
+// program could be written. Its strings live in allocator.
+sky_program :: proc(s:^Sky_Graph,dome:Sky_View,uvs:Sky_UVs,below:[4]f32,material:string,allocator:=context.allocator) -> (program:Program,notes:[]string,why:string) {
+    if s.why!="" {return {},nil,s.why}
+    if s.root==NONE {return {},nil,"its emission could not be translated"}
+    g:=&s.g
+    m:=Emitter{g=g,sky=true,dome=dome,uvs=uvs}
+    outputs:=[1]u32{s.root}
+    m.scopes=scopes_plan(g,outputs[:])
+    m.emitted=make([]bool,len(g.nodes),context.temp_allocator)
+    m.fields=make([]string,len(g.nodes),context.temp_allocator)
+    m.parameters.allocator=allocator
+    m.folded.allocator=context.temp_allocator
+    reasons:=gradients_plan(&m)
+    m.exact=len(reasons)==0
+    strings.builder_init(&m.body,context.temp_allocator)
+    seen:=make([]bool,len(g.nodes),context.temp_allocator)
+    leaves:=make([dynamic]u32,context.temp_allocator)
+    collect_leaves(g,s.root,seen,&leaves)
+    if !fields_plan(&m,leaves[:]) {return {},nil,fmt.aprintf("its program needs more than %d bytes of textures",MAX_PROGRAM_BYTES,allocator=allocator)}
+    emit(&m,s.root)
+    if m.failed!="" {return {},nil,fmt.aprintf("no program could be written (%s)",m.failed,allocator=allocator)}
+    fmt.sbprintf(&m.body,"    float3 color=%s;\n",operand(&m,s.root,3))
+    if below.a>0 {fmt.sbprintf(&m.body,"    if (ctx.direction.y<0.0) color=lerp(color,%s,%s);\n",literal({below.r,below.g,below.b,0},3),float_text(below.a))}
+    found:=make([dynamic]string,allocator)
+    if !m.exact {append(&found,fmt.aprintf("its program samples its textures at their finest level: %s",strings.join(reasons,"; ",context.temp_allocator),allocator=allocator))}
+    lost:Unreal_UV_Sets
+    for emitted,n in m.emitted {
+        if !emitted {continue}
+        node:=g.nodes[n]
+        #partial switch node.op {
+        case .UV:if int(node.index) not_in uvs.lat_long {lost+={int(node.index)}}
+        case .Vertex_Color:append(&found,strings.clone("its program sees the vertex colors of the dome as white",allocator))
+        }
+    }
+    for set in lost {append(&found,fmt.aprintf("its mesh does not lay its uv set %d by latitude and longitude; the program lays it so",set,allocator=allocator))}
+    prefix:=strings.concatenate({identifier(material,"Unreal_"),"_Sky"},context.temp_allocator)
+    program=program_text(&m,"sky",prefix,material,"",SKY_HELPERS,"float3 evaluate(Mirai_Sky_Context ctx, Parameters p) {\n","    return color;\n",allocator)
+    return program,found[:],""
+}
+
+// The text of what a dome gives the node of a Sky program (sky_program) as
+// a value without derivatives; false: the dome does not give it.
+@(private)
+sky_context :: proc(m:^Emitter,node:Node) -> (code:string,ok:bool) {
+    v:=&m.dome
+    three :: proc(v:[3]f32) -> string {return literal({v.x,v.y,v.z,0},3)}
+    #partial switch node.op {
+    case .UV,.World_Position,.Camera_Vector,.Vertex_Normal,.Pixel_Normal:
+        source,_:=sky_source(m,node)
+        return fmt.tprintf("%s.value",source),true
+    case .Sun_Direction:return "unreal_vector(ctx.sun_direction)",true
+    case .Time,.Origin:return literal({},node.width),true
+    case .Object_Position,.Camera_Position:return three(v.eye),true
+    case .Actor_Position:return three(v.pivot),true
+    case .Object_Radius,.Pixel_Depth:return float_text(v.radius),true
+    case .Object_Axis:return three(v.axes[min(node.index,2)]),true
+    case .Object_Bounds:return three(v.bounds[node.index==0?0:1]),true
+    case .Vertex_Color:return literal({1,1,1,1},4),true
+    case .Vertex_Tangent:return literal({1,0,0,0},3),true
+    case .Vertex_Bitangent:return literal({0,1,0,0},3),true
+    case .Two_Sided_Sign:return "1.0",true
+    case .Per_Instance_Random,.Particle_Random:return "0.5",true
+    }
+    return "",false
+}
+
+// The text of what a dome gives the node of a Sky program with how it changes
+// to the next texel drawn (a dual); false: it is the same everywhere.
+@(private)
+sky_source :: proc(m:^Emitter,node:Node) -> (code:string,ok:bool) {
+    #partial switch node.op {
+    case .UV:
+        set:=min(int(node.index),UNREAL_UV_SETS-1)
+        turn:=set in m.uvs.lat_long?m.uvs.turns[set]/(2*math.PI):0
+        return fmt.tprintf("unreal_sky_uv(ctx,%s)",float_text(turn)),true
+    case .World_Position:
+        eye:=m.dome.eye
+        return fmt.tprintf("unreal_sky_point(ctx,%s,%s)",literal({eye.x,eye.y,eye.z,0},3),float_text(m.dome.radius)),true
+    case .Camera_Vector,.Vertex_Normal,.Pixel_Normal:return "unreal_sky_view(ctx)",true
+    }
+    return "",false
+}
+
+// What a Sky program translated from Unreal calls: Unreal's axes (x, y, z in
+// centimetres are Mirai's -z, x, y in metres), the direction drawn with how
+// it turns to the next texel along the turn and down, and what the dome
+// gives (sky_source).
+@(private)
+SKY_HELPERS :: `float4 unreal_normal(float4 texel) {
+    float2 xy=texel.xy*2.0-1.0;
+    return float4(xy,sqrt(saturate(1.0-dot(xy,xy))),1.0);
+}
+float3 unreal_vector(float3 v) {return float3(-v.z,v.x,v.y);}
+Mirai_Dual3 unreal_vector(Mirai_Dual3 v) {return mirai_dual(unreal_vector(v.value),unreal_vector(v.dx),unreal_vector(v.dy));}
+Mirai_Dual3 unreal_sky_direction(Mirai_Sky_Context ctx) {
+    float3 d=ctx.direction;
+    float across=sqrt(d.x*d.x+d.z*d.z);
+    float3 down=across>1e-6?float3(d.y*d.x/across,-across,d.y*d.z/across):float3(1.0,0.0,0.0);
+    return mirai_dual(d,float3(-d.z,0.0,d.x)*ctx.texel,down*ctx.texel);
+}
+// The uv of an image laid by latitude and longitude, turned by turn turns.
+Mirai_Dual2 unreal_sky_uv(Mirai_Sky_Context ctx, float turn) {
+    float3 d=ctx.direction;
+    float2 uv=float2(frac(atan2(d.z,d.x)*0.15915494+0.5+turn),acos(clamp(d.y,-1.0,1.0))*0.31830989);
+    return mirai_dual(uv,float2(ctx.texel*0.15915494,0.0),float2(0.0,ctx.texel*0.31830989));
+}
+// The point of the dome along the direction, from its centre eye at radius.
+Mirai_Dual3 unreal_sky_point(Mirai_Sky_Context ctx, float3 eye, float radius) {return unreal_vector(unreal_sky_direction(ctx))*radius+eye;}
+// Seen from the centre: the view, which the dome faces.
+Mirai_Dual3 unreal_sky_view(Mirai_Sky_Context ctx) {return -unreal_vector(unreal_sky_direction(ctx));}
+float4 unreal_sample_sky(uint texture, Mirai_Dual2 uv) {return mirai_sample_texture_grad(texture,uv.value,uv.dx,uv.dy);}
+float unreal_fresnel(Mirai_Sky_Context ctx, float base_reflect, float exponent, float3 normal_ws) {
+    float ndv=saturate(dot(normalize(normal_ws),unreal_sky_view(ctx).value));
+    return lerp(saturate(base_reflect),1.0,pow(saturate(1.0-ndv),max(exponent,0.0)));
+}
+`
+
+// What the custom HLSL of Unreal names that Slang does not, in a Sky
+// program: as CUSTOM_PRELUDE, with its samples at the finest level.
+@(private)
+SKY_CUSTOM_PRELUDE :: `#ifndef MIRAI_UNREAL_SKY_CUSTOM_HLSL
+#define MIRAI_UNREAL_SKY_CUSTOM_HLSL
+#define MaterialFloat float
+#define MaterialFloat2 float2
+#define MaterialFloat3 float3
+#define MaterialFloat4 float4
+#define MaterialFloat3x3 float3x3
+#define MaterialFloat4x4 float4x4
+#define Texture2DSample(t, s, uv) mirai_sample_texture_level(t, uv, 0.0)
+#define Texture2DSampleLevel(t, s, uv, level) mirai_sample_texture_level(t, uv, level)
+#define Texture2DSampleBias(t, s, uv, bias) mirai_sample_texture_level(t, uv, max(bias, 0.0))
+#define Texture2DSampleGrad(t, s, uv, dx, dy) mirai_sample_texture_grad(t, uv, dx, dy)
+#ifndef PI
+#define PI 3.14159265358979
+#endif
+#endif
+`

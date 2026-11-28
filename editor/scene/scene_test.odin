@@ -565,9 +565,11 @@ unlit_finish :: proc(p:^fx.Package,name:string,emission:i32) -> []u8 {
 // direction from the centre of the dome. A sky light that captures it lights
 // by the same image times its LightColor and Intensity, black under the
 // horizon as its lower hemisphere is; without one no light comes from the
-// sky. A material only a program computes is a warning; a level without a
-// dome keeps Mirai's sky at the light of its sky light. A mesh that casts no
-// shadow and holds nothing is drawn, without shadows.
+// sky. A material only a program computes is the Sky's material, a Sky
+// program of the project that the sky light lights by; without a sky light
+// it is a warning, since Mirai's Sky lights by the program it draws. A level
+// without a dome keeps Mirai's sky at the light of its sky light. A mesh
+// that casts no shadow and holds nothing is drawn, without shadows.
 @(test)
 a_dome_that_encloses_the_level_is_its_sky_and_is_not_drawn :: proc(t:^testing.T) {
     f:=folders_make("dome")
@@ -588,12 +590,13 @@ a_dome_that_encloses_the_level_is_its_sky_and_is_not_drawn :: proc(t:^testing.T)
     for &v,i in faces {v=u8(i/64*40)}
     _=os.write_entire_file(fmt.tprintf("%s/Content/Textures/T_Cube.uasset",f.unreal),fx.texture_package("/Game/Textures/T_Cube","T_Cube",faces,4,4,texture_class="TextureCube",slices=6))
     Image :: enum {None,Texture,Shaded}
-    Case :: struct {dome:string,lit,cube:bool,intensity:f32,image:Image,warning:string}
+    Case :: struct {dome:string,lit,cube,program:bool,intensity:f32,image:Image,warning:string}
     cases:=[]Case{
         {dome="SM_Dome",lit=true,intensity=1,image=.Texture,warning="what the Sky shows"},
         {dome="SM_Cube",lit=true,intensity=1,image=.Shaded,warning="what the Sky shows"},
         {dome="SM_Gradient",lit=true,intensity=2,image=.Shaded,warning="what the Sky shows"},
-        {dome="SM_Coded",lit=true,intensity=1,warning="only a program computes"},
+        {dome="SM_Coded",lit=true,program=true,intensity=2,warning="a Sky program draws"},
+        {dome="SM_Coded",warning="no sky light"},
         {dome="SM_Dome",image=.Texture,warning="what the Sky shows"},
         {dome="SM_Gradient",image=.Shaded,warning="what the Sky shows"},
         // A cube of the sky light lights, turned a quarter: the dome laid at
@@ -663,6 +666,22 @@ a_dome_that_encloses_the_level_is_its_sky_and_is_not_drawn :: proc(t:^testing.T)
         testing.expectf(t,(sky.image!={})==(c.image!=.None && c.lit),"case %d: the sky light lights by the dome: %v",n,sky.image)
         testing.expect(t,!has_warning(&report,"Dome","LightColor times Intensity"),"the dome shows as the level draws it, whatever its sky light")
         if c.dome=="" {testing.expectf(t,sky.use_background && sky.luminance.r>c.intensity,"case %d: Mirai's sky at the light of the sky light: %v",n,sky)}
+        testing.expectf(t,(sky.material!={})==c.program,"case %d: a Sky program draws the dome: %v",n,sky.material)
+        if c.program {
+            testing.expectf(t,!sky.use_background && !sky.atmosphere,"case %d: the camera sees what the program draws",n)
+            testing.expectf(t,sky.luminance==[3]f32{c.intensity,c.intensity,c.intensity},"case %d: lit at the LightColor times Intensity of the sky light: %v",n,sky.luminance)
+            program:=""
+            for a in report.imports.assets {
+                if a.id!=sky.material || a.kind!=asset.KIND_MATERIAL {continue}
+                file:asset.Asset
+                if !testing.expect_value(t,importer.written_open(imports,a,&file,context.temp_allocator),asset.Error.None) {break}
+                defer asset.asset_close(&file)
+                view,view_error:=asset.material_view(&file,&types)
+                if testing.expect_value(t,view_error,asset.Error.None) {program=strings.clone(base.text_get(view.info.program[:]),context.temp_allocator)}
+            }
+            source,_:=os.read_entire_file(fmt.tprintf("%s/shaders/%s.slang",f.mirai,program),context.temp_allocator)
+            testing.expectf(t,program!="" && strings.has_prefix(string(source),fmt.tprintf("//! mirai sky %s\n",program)),"case %d: the material names a Sky program of the project: %q",n,program)
+        }
         if c.image==.None || !has_entity {continue}
         testing.expectf(t,sky.use_background && !sky.atmosphere,"case %d: the Sky shows the dome behind the scene",n)
         // The background as the level draws the dome; the image the sky light

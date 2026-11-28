@@ -773,16 +773,28 @@ entity, the imported meshes and the time.
   `dome_shade`): the graph run on the CPU where each direction meets the mesh, with its uvs and
   colors there, seen from that centre, at time 0, into a float long-lat image as wide as the widest
   texture it samples (or a smooth one). A dynamic instance keeps the values the level saved; a
-  material that changes with time and the values a Blueprint gave a dynamic instance are warnings,
-  and a material only a program computes (noise, HLSL, the view's image) leaves Mirai's sky, with a
-  warning. A sky light that captures the scene lights by the dome as Unreal does: the `Sky`'s image
+  material that changes with time and the values a Blueprint gave a dynamic instance are warnings.
+  A material only a program computes (noise, HLSL, derivatives, the sun's direction of
+  `SkyAtmosphereLightDirection`, `AtmosphericLightVector` or `MainDirectionalLight`) is a Sky
+  program instead (`material.sky_program`, `dome_program_set`): the same emitter as Surface
+  programs, whose context is a function of `ctx.direction` (the point at the dome's radius from its
+  centre, the view and normal facing it, the uv by latitude and longitude at the turn of each uv
+  set the mesh lays so, else a warning; white vertex colors, time 0, `ctx.sun_direction`), its
+  textures sampled by the derivatives of that uv to the next texel drawn (or the finest level), its
+  lower half toward the sky light's lower hemisphere. It is a `.slang` of the project's `shaders/`
+  (the build's store keeps generated Surface and Vfx programs only) that the `Sky`'s `material`, a
+  `.mat` with its textures, names; the camera sees it and it lights at the sky light's `Intensity`
+  times its color. Mirai's `Sky` lights by the program it draws, so without a sky light, or with
+  one that lights by its cube, the dome is a warning. What reads the view's image, a terrain, a
+  particle or a texture the game writes stays a warning. A sky light that captures the scene lights
+  by the dome as Unreal does: the `Sky`'s image
   is the same one with its lower half toward the sky light's lower hemisphere, as a cube of it (a
   `.tex` of its own), and its `luminance` the sky light's `Intensity` times its color times that
   constant; a cube of the sky light lights instead, and a dome laid at another turn than the cube is
   shaded per direction at the cube's, since one turn turns both images. Without a sky light the
   `Sky` shows the dome and gives no light. With an atmosphere, the `Sky` is the air the sun lights
-  (`atmosphere`), unless it has an image: Mirai's `Sky` lights by the image or the air, and the
-  image wins, with a warning. `VolumetricCloud` is a warning: Mirai
+  (`atmosphere`), unless it has an image or a program: Mirai's `Sky` lights by one of them or the
+  air, and the image or program wins, with a warning. `VolumetricCloud` is a warning: Mirai
   draws no clouds. The post process is Unreal's: the defaults of the Unreal project of the level
   (Unreal's under its `DefaultEngine.ini`: its `r.DefaultFeature` bloom and auto exposure, method
   and bias, and the extended range, off unless it is set) or, for content copied without its
@@ -913,7 +925,8 @@ All with `mirai test` on the package folder inside a project with the plugin ins
 - `editor/material` and `material/write`: synthetic UE4 packages (`material/fixture`) with a
   standard graph, tagged inputs, instances with static switches, functions, Landscape and material
   layers, landscape grass, a program, screen, depth, bounds, the world with its origin, `Custom`,
-  noise, untranslated classes and damaged bytes; writing reads back `.mat` and `.tex` and reimports
+  noise, a dome's Sky program (`a_dome_only_a_program_computes_is_a_sky_program`), untranslated
+  classes and damaged bytes; writing reads back `.mat` and `.tex` and reimports
   over a changed parameter; the mask of a masked program
   (`the_mask_of_a_masked_program_is_its_mask_map_when_it_is_a_texture_at_a_uv_set`) and a mask that
   keeps every point (`a_mask_that_keeps_every_point_is_opaque`).

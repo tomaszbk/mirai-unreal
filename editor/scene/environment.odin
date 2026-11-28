@@ -5,7 +5,9 @@ import "core:hash"
 import "core:math"
 import "core:math/linalg"
 import "core:mem"
+import "core:path/filepath"
 import "core:strings"
+import "mirai:asset"
 import importer "mirai:cook/import"
 import "mirai:cook/textures"
 import material "project:plugins/unreal/editor/material"
@@ -170,11 +172,12 @@ sky_dome :: proc(c:^Context,a,k:int) -> bool {
 
 // A dome of the level that may give the Sky its image (dome_add): one
 // texture it lays by latitude and longitude, or what its material shows by
-// direction.
+// direction, shaded on the CPU or drawn by a Sky program.
 Sky_Dome :: struct {
     name:string,      // its actor and component
     texture:string,   // the object path of the texture its material shows; "": its material is shaded per direction
     material:string,  // the object path of that material
+    program:bool,     // only a program computes its material: the Sky draws it by a Sky program (dome_program_set)
     component:int,    // of the level
     luminance:[3]f32, // what its material multiplies the texture by, nits
     turn:f32,         // of the Sky about up for its image to lie as on the dome, radians
@@ -200,9 +203,10 @@ Sky_Dome :: struct {
 // is the Sky's: the texture its material shows as it is
 // (translated_plain_emission) when its mesh lays it over the sphere by
 // latitude and longitude, as the Sky lays its image, turned about up at
-// most; else what its material shows in each direction from its centre,
-// when that runs on the CPU (material.sky_graph). environment_finish takes
-// the first such dome. Any other is a warning.
+// most; else what its material shows in each direction from its centre, run
+// on the CPU or, where only a program computes it, drawn by a Sky program
+// (material.sky_graph). environment_finish takes the first such dome. Any
+// other is a warning.
 @(private)
 dome_add :: proc(c:^Context,a,k:int) {
     d:=c.d
@@ -248,7 +252,7 @@ dome_image :: proc(c:^Context,k:int) -> (dome:Sky_Dome,reason:string) {
     s,graph_error:=material.sky_graph(c.lib,object,{},context.temp_allocator)
     if graph_error.code!=.None {return {},"its material could not be translated"}
     if s.why!="" {return {},s.why}
-    return {material=strings.clone(path,context.temp_allocator),component=k,found=true},""
+    return {material=strings.clone(path,context.temp_allocator),component=k,program=s.program,found=true},""
 }
 
 // The mesh of the dome k, decoded, and its place; why it cannot be read.
@@ -278,8 +282,6 @@ dome_mesh :: proc(c:^Context,k:int) -> (geometry:unreal_mesh.Mesh,world:mm.Trans
 @(private)
 lat_long_turn :: proc(m:^unreal_mesh.Mesh,set:int,world:mm.Transform) -> (turn:f32,ok:bool) {
     if set<0 || set>=m.uv_count || len(m.corner_uvs[set])!=len(m.corner_vertex) {return}
-    // Unreal's x, y and z in centimetres are Mirai's -z, x and y in metres.
-    placed :: proc(world:mm.Transform,p:[3]f32) -> [3]f32 {return mm.transform_point(world,[3]f32{p.y,p.z,-p.x}/100)}
     centre:=placed(world,(m.bounds_min+m.bounds_max)/2)
     directions:=make([][3]f32,len(m.positions),context.temp_allocator)
     for p,i in m.positions {
@@ -307,6 +309,35 @@ lat_long_turn :: proc(m:^unreal_mesh.Mesh,set:int,world:mm.Transform) -> (turn:f
     return f32(turned),true
 }
 
+// A point of a mesh in Unreal's x, y and z in centimetres placed at world,
+// in Mirai's -z, x and y in metres; and back, unplaced.
+@(private="file")
+placed :: proc(world:mm.Transform,p:[3]f32) -> [3]f32 {return mm.transform_point(world,[3]f32{p.y,p.z,-p.x}/100)}
+@(private="file")
+unreal_of :: proc(p:[3]f32) -> [3]f32 {return [3]f32{-p.z,p.x,p.y}*100}
+
+// The dome of mesh m placed at world as its material sees it, with the
+// centre of its bounds in the world and its corners from that centre.
+@(private)
+dome_view :: proc(m:^unreal_mesh.Mesh,world:mm.Transform) -> (view:material.Sky_View,centre:[3]f32,corners:[][3]f32) {
+    centre=placed(world,(m.bounds_min+m.bounds_max)/2)
+    corners=make([][3]f32,len(m.positions),context.temp_allocator)
+    radius:f32
+    for p,i in m.positions {
+        corners[i]=placed(world,p)-centre
+        radius=max(radius,linalg.length(corners[i]))
+    }
+    view={eye=unreal_of(centre),radius=radius*100,pivot=unreal_of(world.position),bounds={m.bounds_min,m.bounds_max}}
+    // Unreal's local axes in the world, each as long as the scale along it.
+    for axis in 0..<3 {
+        local:[3]f32
+        local[axis]=1
+        mirai:=[3]f32{local.y,local.z,-local.x}*world.scale
+        view.axes[axis]=unreal_of(mm.quat_rotate(world.rotation,mirai))/100
+    }
+    return
+}
+
 // The .tex of what the material of dome shows in each direction from the
 // centre of its bounds (material.sky_shade), a latitude-longitude image as
 // the Sky turned by turn reads it: the background; with lit, also the image
@@ -327,7 +358,7 @@ dome_sky_write :: proc(c:^Context,dome:^Sky_Dome,turn:f32,lit:bool) -> (backgrou
         return
     }
     s,error:=material.sky_graph(c.lib,object,{dome_pixels,c},context.temp_allocator)
-    if error.code!=.None || s.why!="" {
+    if error.code!=.None || s.why!="" || s.program {
         warn(c,"%s: its sky could not be shaded",dome.name)
         return
     }
@@ -358,11 +389,100 @@ dome_sky_write :: proc(c:^Context,dome:^Sky_Dome,turn:f32,lit:bool) -> (backgrou
         }
     }
     if !lit {lighting={}}
-    if s.moving {warn(c,"%s: its material changes with time; the image of the Sky is what it shows at time 0",dome.name)}
-    if material.object_class(object)=="MaterialInstanceDynamic" && len(s.instance)>0 {
-        warn(c,"%s: a Blueprint gave its dynamic material %s as the level was built; the image of the Sky keeps them as saved and does not follow what changes them as the game runs",dome.name,strings.join(s.instance,", ",context.temp_allocator))
-    }
+    dome_notes(c,dome,&s,object)
     return
+}
+
+// What the Sky of dome leaves out of its material s: what changes with time
+// it shows at time 0, and the values a Blueprint gave a dynamic instance as
+// the level was built stay as saved.
+@(private)
+dome_notes :: proc(c:^Context,dome:^Sky_Dome,s:^material.Sky_Graph,object:material.Object) {
+    if s.moving {warn(c,"%s: its material changes with time; the Sky shows what it shows at time 0",dome.name)}
+    if material.object_class(object)=="MaterialInstanceDynamic" && len(s.instance)>0 {
+        warn(c,"%s: a Blueprint gave its dynamic material %s as the level was built; the Sky keeps them as saved and does not follow what changes them as the game runs",dome.name,strings.join(s.instance,", ",context.temp_allocator))
+    }
+}
+
+// The Sky of the dome whose material only a program computes: its material,
+// a .mat of the Sky program that draws it in each direction from the centre
+// of the dome (material.sky_program), which the Sky shows behind the scene and
+// lights by times the LightColor and Intensity of the sky light, toward its
+// lower hemisphere under the horizon. Mirai's Sky lights by the program it
+// draws, so a sky light that lights by a cube of its own, or none, leaves the
+// dome out with a warning.
+@(private)
+dome_program_set :: proc(c:^Context) {
+    dome:=&c.dome
+    switch {
+    case c.sky.image!={}:
+        warn(c,"%s encloses the level as its sky and is not drawn: only a program draws its material, and Mirai's Sky lights by the program it draws while the sky light lights by its cube, so the Sky shows the cube",dome.name)
+        return
+    case !c.sky_lit:
+        warn(c,"%s encloses the level as its sky and is not drawn: only a program draws its material, and Mirai's Sky lights by the program it draws while the level has no sky light, so the Sky of the scene is Mirai's sky",dome.name)
+        return
+    }
+    if id:=dome_program_write(c,dome);id!={} {
+        c.sky.material=id
+        c.sky_turn=0
+        warn(c,"%s encloses the level as its sky and is not drawn: a Sky program draws its material, what the Sky shows behind the scene and lights by",dome.name)
+    }
+}
+
+// The .mat of the Sky program of dome, its program a file of the shaders of
+// the project; zero, with a warning, when it cannot be written.
+@(private)
+dome_program_write :: proc(c:^Context,dome:^Sky_Dome) -> (id:base.Asset_Id) {
+    if c.options.root=="" {
+        warn(c,"%s: its Sky program needs a project to be written in",dome.name)
+        return
+    }
+    library_lock(c)
+    object,found:=material.object_find(c.lib,dome.material)
+    geometry,world,why:=dome_mesh(c,dome.component)
+    if !found || why!="" {
+        library_unlock(c)
+        warn(c,"%s: its sky could not be read again",dome.name)
+        return
+    }
+    s,error:=material.sky_graph(c.lib,object,{},context.temp_allocator)
+    library_unlock(c)
+    if error.code!=.None {
+        warn(c,"%s: its sky could not be read again",dome.name)
+        return
+    }
+    view,_,_:=dome_view(&geometry,world)
+    uvs:material.Sky_UVs
+    for set in 0..<min(geometry.uv_count,material.UNREAL_UV_SETS) {
+        if turn,lat_long:=lat_long_turn(&geometry,set,world);lat_long {
+            uvs.lat_long+={set}
+            uvs.turns[set]=turn
+        }
+    }
+    program,notes,failed:=material.sky_program(&s,view,uvs,c.sky_below,material.object_name(object),context.temp_allocator)
+    if failed!="" {
+        warn(c,"%s: its Sky program could not be written: %s",dome.name,failed)
+        return
+    }
+    for n in notes {warn(c,"%s: %s",dome.name,n)}
+    dome_notes(c,dome,&s,object)
+    t:=material.Translated_Material{
+        name=fmt.tprintf("%s_Sky",unreal.asset_name(c.d.actors[c.d.components[dome.component].actor].label)),
+        path=dome.material,material=material.object_name(object),info=asset.MATERIAL_DEFAULTS,graph=s.g,program=program,
+    }
+    for &image in t.images {image=material.MAP_NONE}
+    shaders,_:=filepath.join({c.options.root,"shaders"},context.temp_allocator)
+    if _,write_error:=material_write.program_write(&t,shaders);write_error.code!=.None {
+        warn(c,"%s: its Sky program could not be written: %s",dome.name,write_error.message)
+        return
+    }
+    // The store of the build keeps generated Surface and Vfx programs only:
+    // the material names the program of the project by its name.
+    asset.text_set(t.info.program[:],program.name)
+    t.program.name,t.program.source="",""
+    ids,ok:=materials_write(c,c.source,{t})
+    if !ok {return}
+    return ids[0]
 }
 
 // The texels of a texture the material of a dome samples, from the textures
@@ -385,24 +505,7 @@ dome_pixels :: proc(data:rawptr,path:string) -> ^material.Pixels {
 dome_shade :: proc(m:^unreal_mesh.Mesh,world:mm.Transform,s:^material.Sky_Graph,width:int,worker:=jobs.Worker_Ref{}) -> [][4]f32 {
     height:=width/2
     columns,rows:=width*DOME_SAMPLES,height*DOME_SAMPLES
-    // Unreal's x, y and z in centimetres are Mirai's -z, x and y in metres.
-    placed :: proc(world:mm.Transform,p:[3]f32) -> [3]f32 {return mm.transform_point(world,[3]f32{p.y,p.z,-p.x}/100)}
-    unreal_of :: proc(p:[3]f32) -> [3]f32 {return [3]f32{-p.z,p.x,p.y}*100}
-    centre:=placed(world,(m.bounds_min+m.bounds_max)/2)
-    corners:=make([][3]f32,len(m.positions),context.temp_allocator)
-    radius:f32
-    for p,i in m.positions {
-        corners[i]=placed(world,p)-centre
-        radius=max(radius,linalg.length(corners[i]))
-    }
-    view:=material.Sky_View{eye=unreal_of(centre),radius=radius*100,pivot=unreal_of(world.position),bounds={m.bounds_min,m.bounds_max}}
-    // Unreal's local axes in the world, each as long as the scale along it.
-    for axis in 0..<3 {
-        local:[3]f32
-        local[axis]=1
-        mirai:=[3]f32{local.y,local.z,-local.x}*world.scale
-        view.axes[axis]=unreal_of(mm.quat_rotate(world.rotation,mirai))/100
-    }
+    view,centre,corners:=dome_view(m,world)
     direction :: proc(column,row,columns,rows:int) -> [3]f32 {
         theta:=(f32(row)+0.5)/f32(rows)*math.PI
         phi:=((f32(column)+0.5)/f32(columns)-0.5)*2*math.PI
@@ -592,8 +695,10 @@ environment_finish :: proc(c:^Context) {
     // level draws it. A sky light that captures the scene lights by it times
     // its LightColor and Intensity, under the horizon toward its lower
     // hemisphere; a cube it names lights instead; without one no light comes
-    // from the sky.
-    if c.dome.found {
+    // from the sky. A material only a program computes is a Sky program.
+    if c.dome.found && c.dome.program {
+        dome_program_set(c)
+    } else if c.dome.found {
         lit:=c.sky_lit && c.sky.image=={}
         // One turn of the Sky turns both of its images: a dome laid at another
         // turn than the cube's is shaded per direction at the cube's.
@@ -623,8 +728,8 @@ environment_finish :: proc(c:^Context) {
             warn(c,"%s encloses the level as its sky and is not drawn: it is what the Sky shows behind the scene",c.dome.name)
         }
     }
-    if c.sky_captured && c.sky.image=={} {warn(c,"Unreal captures the light of the sky from the scene; Mirai's sky gives it at %.3g times its luminance",max(c.sky.luminance.r,c.sky.luminance.g,c.sky.luminance.b))}
-    if c.sky_lit && c.sky.image=={} {
+    if c.sky_captured && c.sky.image=={} && c.sky.material=={} {warn(c,"Unreal captures the light of the sky from the scene; Mirai's sky gives it at %.3g times its luminance",max(c.sky.luminance.r,c.sky.luminance.g,c.sky.luminance.b))}
+    if c.sky_lit && c.sky.image=={} && c.sky.material=={} {
         sun:=render.SUN_DEFAULT.illuminance
         if len(c.suns)>0 {
             sun=0
@@ -645,8 +750,8 @@ environment_finish :: proc(c:^Context) {
     if c.sky.background_image=={} {c.sky.background={}}
     // Unreal lights from the cube its sky light names over its atmosphere; Mirai's
     // atmosphere replaces the image, so the cube wins.
-    c.sky.atmosphere=c.sky_atmosphere && c.sky.image=={} && c.sky_lit
-    if c.sky_atmosphere && !c.sky.atmosphere {warn(c,"the sky lights from an image: Mirai's sky draws an image or the air, so the atmosphere of the level is not drawn")}
+    c.sky.atmosphere=c.sky_atmosphere && c.sky.image=={} && c.sky.material=={} && c.sky_lit
+    if c.sky_atmosphere && !c.sky.atmosphere {warn(c,"the sky lights from an image or a program: Mirai's sky draws one of them or the air, so the atmosphere of the level is not drawn")}
     place:=mm.TRANSFORM_IDENTITY
     place.rotation=mm.quat_axis_angle({0,1,0},c.sky_turn)
     if e,ok:=entity_make(c,0,"Sky","Sky",place);ok {component_set(c,e,"Sky",&c.sky)}

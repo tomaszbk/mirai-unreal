@@ -585,7 +585,7 @@ dual_eval :: proc(it:^Dual_Interpreter,e:int) -> (out:Dual_Value) {
 }
 
 // Slang compiles a program where it runs, as `mirai shaders check` does,
-// where it has the engine and its Slang.
+// where it has the engine and its Slang, with the shaders of the plugin.
 @(private="file")
 program_compiles :: proc(t:^testing.T,program:Program,loc:=#caller_location) {
     root:=mirai_project.engine_root_find("",context.temp_allocator)
@@ -597,7 +597,8 @@ program_compiles :: proc(t:^testing.T,program:Program,loc:=#caller_location) {
     os.make_directory_all(fmt.tprintf("%s/shaders",folder))
     path:=fmt.tprintf("%s/shaders/%s.slang",folder,program.name)
     if !testing.expect(t,os.write_entire_file(path,transmute([]u8)program.source)==nil,loc=loc) {return}
-    result:=shaders.program_check({root=root,project=folder,path=path},context.temp_allocator)
+    plugin:=[]shaders.Source{{name="unreal",folder=#directory+"../../shaders"}}
+    result:=shaders.program_check({root=root,project=folder,path=path,sources=plugin},context.temp_allocator)
     if strings.contains(result.error,"slangc") {log.warnf("the program is not compiled: %s",result.error);return}
     testing.expectf(t,result.error=="" && result.errors==0 && result.compiled,"the program compiles: %s %v",result.error,result.diagnostics,loc=loc)
 }
@@ -2388,4 +2389,94 @@ the_distance_to_the_nearest_surface_reads_no_surface_in_range :: proc(t:^testing
     noted:=false
     for n in translated.notes {noted||=strings.contains(n,"no surface in range")}
     testing.expectf(t,noted,"a note says the distance reads no surface in range: %v",translated.notes)
+}
+
+// The emission of a dome that only a program computes (noise, HLSL, the sun
+// of the sky) is a Sky program that draws it per direction from the centre of
+// the dome: the view and the place of each point follow the direction, the
+// uv is laid by latitude and longitude at the turn of the dome and a texture
+// is sampled by the derivatives of that uv, under the horizon toward the
+// lower hemisphere. One the CPU runs stays an image; one that reads the
+// image of the view has neither.
+@(test)
+a_dome_only_a_program_computes_is_a_sky_program :: proc(t:^testing.T) {
+    Kind :: enum {Noise,Custom,Sun,Textured,Baked,Screen}
+    Case :: struct {kind:Kind,lat_long:bool,program:bool,why:bool,has:[]string,noted:string,compiles:bool}
+    cases:=[]Case{
+        {kind=.Noise,lat_long=true,program=true,has={"MaterialExpressionNoiseWorld(","unreal_sky_point(ctx,float3(100.0,200.0,300.0),5000.0)","#include \"unreal_noise.slang\""},compiles=true},
+        {kind=.Custom,lat_long=true,program=true,has={"unreal_custom_0(Mirai_Sky_Context ctx","#define Texture2DSample(t, s, uv) mirai_sample_texture_level"}},
+        {kind=.Sun,lat_long=true,program=true,has={"unreal_vector(ctx.sun_direction)","unreal_sky_view(ctx)"}},
+        {kind=.Textured,lat_long=true,program=true,has={"unreal_sky_uv(ctx,0.25)","unreal_sample_sky(p.t0_T_Clouds,","uint t0_T_Clouds;","color=lerp(color,float3(0.0,0.0,0.0),1.0)"},compiles=true},
+        {kind=.Textured,program=true,has={"unreal_sky_uv(ctx,0.0)"},noted="uv set 0"},
+        {kind=.Baked,lat_long=true},
+        {kind=.Screen,lat_long=true,why=true},
+    }
+    for c,n in cases {
+        b:=material_begin("M_Dome")
+        w:=fx.writer(&b.p)
+        emission:i32
+        switch c.kind {
+        case .Noise:
+            fx.int_put(&w,"Levels",2)
+            emission=expression(&b,"Noise","Noise",&w)
+        case .Custom:
+            fx.string_put(&w,"Code","return Texture2DSample(Tex, TexSampler, float2(0.5, 0.5)).rgb;")
+            fx.enum_put(&w,"OutputType","ECustomMaterialOutputType","CMOT_Float3")
+            emission=expression(&b,"Custom","Code",&w)
+        case .Sun,.Textured:
+            sun:=expression(&b,"SkyAtmosphereLightDirection","Sun",&w)
+            w=fx.writer(&b.p)
+            view:=expression(&b,"CameraVectorWS","View",&w)
+            w=fx.writer(&b.p)
+            fx.input_put(&w,"A","ExpressionInput",{expression=sun})
+            fx.input_put(&w,"B","ExpressionInput",{expression=view})
+            emission=expression(&b,"DotProduct","Glow",&w)
+            if c.kind==.Textured {
+                clouds:=sample_expression(&b,"Clouds","T_Clouds","")
+                w=fx.writer(&b.p)
+                fx.input_put(&w,"A","ExpressionInput",{expression=clouds,mask=RGB})
+                fx.input_put(&w,"B","ExpressionInput",{expression=emission})
+                emission=expression(&b,"Multiply","Lit",&w)
+            }
+        case .Baked:
+            clouds:=sample_expression(&b,"Clouds","T_Clouds","")
+            fx.float_put(&w,"R",3)
+            three:=expression(&b,"Constant","Three",&w)
+            w=fx.writer(&b.p)
+            fx.input_put(&w,"A","ExpressionInput",{expression=clouds,mask=RGB})
+            fx.input_put(&w,"B","ExpressionInput",{expression=three})
+            emission=expression(&b,"Multiply","Bright",&w)
+        case .Screen:
+            emission=expression(&b,"ScreenPosition","Screen",&w)
+        }
+        m:=fx.writer(&b.p)
+        fx.enum_put(&m,"ShadingModel","EMaterialShadingModel","MSM_Unlit")
+        fx.input_put(&m,"EmissiveColor","ColorMaterialInput",{expression=emission,mask=RGB})
+        b.p.exports[0].data=fx.finish(&m)
+        lib:Library
+        library_with(&lib,{"/Game/M/M_Dome",fx.package_bytes(&b.p,"/Game/M/M_Dome")})
+        defer library_destroy(&lib)
+        object,_:=object_find(&lib,"/Game/M/M_Dome")
+        s,error:=sky_graph(&lib,object,{},context.temp_allocator)
+        if !testing.expectf(t,error.code==.None,"case %d: %s",n,error.message) {continue}
+        testing.expectf(t,s.program==c.program,"case %d: only a program computes it: %v",n,s.program)
+        testing.expectf(t,(s.why!="")==c.why,"case %d: why it cannot be shown: %q",n,s.why)
+        uvs:Sky_UVs
+        if c.lat_long {uvs={lat_long={0},turns={0=math.PI/2}}}
+        dome:=Sky_View{eye={100,200,300},radius=5000}
+        program,notes,why:=sky_program(&s,dome,uvs,{0,0,0,1},"M_Dome",context.temp_allocator)
+        if c.why {
+            testing.expectf(t,why!="" && program.name=="","case %d: no program for what reads the view: %q",n,why)
+            continue
+        }
+        if !c.program {continue}
+        if !testing.expectf(t,why=="","case %d: %s",n,why) {continue}
+        testing.expectf(t,strings.has_prefix(program.source,fmt.tprintf("//! mirai sky %s\n",program.name)) && strings.has_prefix(program.name,"Unreal_M_Dome_Sky_"),"case %d: a Sky program named after the material: %s",n,program.name)
+        testing.expectf(t,strings.contains(program.source,"float3 evaluate(Mirai_Sky_Context ctx, Parameters p) {"),"case %d: it colors directions",n)
+        for text in c.has {testing.expectf(t,strings.contains(program.source,text),"case %d: it has %s:\n%s",n,text,program.source)}
+        noted:=c.noted==""
+        for note in notes {noted||=strings.contains(note,c.noted)}
+        testing.expectf(t,noted,"case %d: a note says %q: %v",n,c.noted,notes)
+        if c.compiles {program_compiles(t,program)}
+    }
 }
