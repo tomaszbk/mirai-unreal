@@ -253,7 +253,7 @@ cooked_program_reads_engine_buffers_by_name :: proc(t:^testing.T) {
  "Bindings":[{"Kind":"Constant_Buffer","Slot":0,"Buffer":"View","Size":8192,"Registers":[7,300,301,302],"Members":[
                {"Register":7,"Names":["SVPositionToTranslatedWorld[row 3]"]},
                {"Register":300,"Names":["Random.x","GameTime.y","RealTime.z"]},
-               {"Register":301,"Names":["TranslatedWorldToClip[row 0]"]},
+               {"Register":301,"Names":["SomeUnansweredViewMember"]},
                {"Register":302,"Names":["SkyLightColor"]}]},
              {"Kind":"Constant_Buffer","Slot":1,"Buffer":"TranslucentBasePass","Size":8192,"Registers":[3],"Members":[
                {"Register":3,"Names":["Shared.Fog.EndDistance.x","Shared.UseBasePassSkylight.y"]}]},
@@ -307,8 +307,49 @@ dx_output(e,0,0,3,d_c(0.5));
     }
     // No register is answered by the number Fortnite's layout gives it.
     testing.expect(t,!strings.contains(p.source,"case 44:")&&!strings.contains(p.source,"case 117:")&&!strings.contains(p.source,"case 301:"),"no register is answered by its number")
-    testing.expect(t,len(p.notes)==1&&strings.contains(p.notes[0],"TranslatedWorldToClip[row 0] of View"),"the member left unanswered is a note")
+    testing.expect(t,len(p.notes)==1&&strings.contains(p.notes[0],"SomeUnansweredViewMember of View"),"the member left unanswered is a note")
     sky:=false
     for l in p.limits {sky||=strings.contains(l,"the light of a surface that blends")}
     testing.expect(t,sky,"reading the sky's colour by name is a limit")
+}
+
+@(test)
+cooked_program_answers_global_sdf_and_material_collections :: proc(t:^testing.T) {
+    description:=`{"Material":"MI_Stair","CodeHash":"aabbccdd00112233","VertexFactory":"LocalVF",
+"Pixel":{"Shader":"003_Pixel","Function":"dx_pixel","Source":"pixel.slang",
+ "Inputs":[{"Id":0,"Semantic":"SV_Position","Index":0,"Rows":1,"Integer":false,"Used":true}],
+ "Outputs":[{"Id":0,"Semantic":"SV_Target","Index":0,"Rows":1,"Integer":false,"Used":true},
+            {"Id":1,"Semantic":"SV_Target","Index":1,"Rows":1,"Integer":false,"Used":true},
+            {"Id":2,"Semantic":"SV_Target","Index":2,"Rows":1,"Integer":false,"Used":true},
+            {"Id":3,"Semantic":"SV_Target","Index":3,"Rows":1,"Integer":false,"Used":true}],
+ "UniformBuffers":[{"Name":"View","Layout":"cfe9c681"},{"Name":"MaterialCollection0","Layout":"12345678"}],
+ "Bindings":[{"Kind":"Constant_Buffer","Slot":0,"Buffer":"View","Size":6796,"Registers":[0,253,254,256],"Members":[
+               {"Register":0,"Names":["TranslatedWorldToClip[row 0]"]},
+               {"Register":253,"Names":["GlobalDistanceFieldMipFactor.x","GlobalDistanceFieldMipTransition.y","GlobalDistanceFieldClipmapSizeInPages.z"]},
+               {"Register":254,"Names":["GlobalDistanceFieldInvPageAtlasSize.xyz"]},
+               {"Register":256,"Names":["GlobalVolumeTexelSize.x","MaxGlobalDFAOConeDistance.y","NumGlobalSDFClipmaps.z","CoveredExpandSurfaceScale.w"]}]},
+             {"Kind":"Constant_Buffer","Slot":1,"Buffer":"MaterialCollection0","Size":1824,"Registers":[1]},
+             {"Kind":"Texture","Slot":0,"Buffer":"View","Resource":21,"Name":"GlobalDistanceFieldPageAtlasTexture"},
+             {"Kind":"Texture","Slot":1,"Buffer":"View","Resource":23,"Name":"GlobalDistanceFieldPageTableTexture"}]},
+"Parameters":{"Name":"MI_Stair","Evaluated":{"UniformBuffer":[],"TextureBindings":[]}},
+"Collections":[{"Path":"/Game/Global.Global","UniformBuffer":[[0,0,0,0],[0.25,0.5,0.75,1.0]]}]}`
+    pixel:=`void dx_pixel(inout Dx_Env e) {
+float4 v1=float4(0.0);
+float4 v2=float4(0.0);
+v1=dx_cb(e,0,0);
+v1=dx_cb(e,0,253);
+v1=dx_cb(e,0,254);
+v1=dx_cb(e,0,256);
+v2=dx_cb(e,1,1);
+v1=dx_sample_level3(e,0,0,v1,v1,v1,0.0);
+v1=dx_sample_level3(e,1,0,v1,v1,v1,0.0);
+dx_output(e,3,0,0,d_c(v2[0]));
+}
+`
+    p,err:=cooked_shader_program(description,pixel,"",context.temp_allocator)
+    e0,bad:=err.?
+    if !testing.expectf(t,!bad,"global SDF and MaterialCollection0 program builds: %v",e0) {return}
+    testing.expect_value(t,len(p.notes),0)
+    testing.expect(t,strings.contains(p.source,"v2=float4(0.25, 0.5, 0.75, 1.0);"),"MaterialCollection0 register 1 inlined")
+    testing.expect(t,strings.contains(p.source,"v1=float4(0.0);"),"GlobalDistanceField textures answered with zero")
 }
