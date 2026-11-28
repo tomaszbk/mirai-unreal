@@ -2209,24 +2209,26 @@ a_grass_output_gives_each_grass_type_its_layers_rule_and_varieties :: proc(t:^te
 
 // Solid Subsurface / PreintegratedSkin (inverted Opacity: 1 - Opacity) and
 // SubsurfaceProfile (direct Opacity) wire to Mirai Material_Subsurface, while
-// TwoSidedFoliage and thin Subsurface wire to Material_Diffuse_Transmission.
+// TwoSidedFoliage and thin or blended Subsurface wire to Material_Diffuse_Transmission.
 @(test)
 shading_models_wire_to_subsurface_and_diffuse_transmission :: proc(t:^testing.T) {
     Case :: struct {
         model:string,
         two_sided:bool,
+        blend:string,
         opacity:f32,
         want_weight:f32,
         want_subsurface:bool,
         want_transmission:bool,
     }
     cases:=[]Case{
-        {"MSM_Subsurface",false,0.25,0.75,true,false},
-        {"MSM_PreintegratedSkin",false,0.4,0.6,true,false},
-        {"MSM_SubsurfaceProfile",false,0.8,0.8,true,false},
-        {"MSM_TwoSidedFoliage",false,1.0,0,false,true},
-        {"MSM_TwoSidedFoliage",true,1.0,0,false,true},
-        {"MSM_Subsurface",true,1.0,0,false,true},
+        {"MSM_Subsurface",false,"",0.25,0.75,true,false},
+        {"MSM_PreintegratedSkin",false,"",0.4,0.6,true,false},
+        {"MSM_SubsurfaceProfile",false,"",0.8,0.8,true,false},
+        {"MSM_TwoSidedFoliage",false,"",1.0,0,false,true},
+        {"MSM_TwoSidedFoliage",true,"",1.0,0,false,true},
+        {"MSM_Subsurface",true,"",1.0,0,false,true},
+        {"MSM_Subsurface",false,"BLEND_Translucent",0.5,0,false,true},
     }
     for tc in cases {
         b:=material_begin("M_SSS")
@@ -2236,6 +2238,7 @@ shading_models_wire_to_subsurface_and_diffuse_transmission :: proc(t:^testing.T)
         m:=fx.writer(&b.p)
         fx.enum_put(&m,"ShadingModel","EMaterialShadingModel",tc.model)
         fx.bool_put(&m,"TwoSided",tc.two_sided)
+        if tc.blend!="" {fx.enum_put(&m,"BlendMode","EBlendMode",tc.blend)}
         fx.input_put(&m,"BaseColor","ColorMaterialInput",{use_constant=true,constant={0.6,0.4,0.3,1}})
         fx.input_put(&m,"SubsurfaceColor","ColorMaterialInput",{use_constant=true,constant={0.9,0.2,0.1,1}})
         fx.input_put(&m,"Opacity","ScalarMaterialInput",{expression=op})
@@ -2254,6 +2257,8 @@ shading_models_wire_to_subsurface_and_diffuse_transmission :: proc(t:^testing.T)
                 testing.expectf(t,translated.info.diffuse_transmission.weight>0,"%s expected diffuse transmission",tc.model)
                 testing.expect_value(t,translated.info.subsurface.weight,f32(0))
             }
+            problem:=asset.material_problem({info=&translated.info})
+            testing.expectf(t,problem=="","%s %s: %s",tc.model,tc.blend,problem)
             translated_destroy(&translated)
         }
         library_destroy(&lib)

@@ -637,6 +637,8 @@ translate_values :: proc(t:^Translated_Material,e:^Evaluator,roots:[Attribute]u3
     case .Subsurface,.Preintegrated_Skin,.Two_Sided_Foliage:
         if thin || shading==.Two_Sided_Foliage {
             note(e,"shading model %v on a thin surface: the light it scatters through is diffuse transmission",shading)
+        } else if blend!=.Opaque && blend!=.Masked {
+            note(e,"shading model %v on a blended surface: the light it scatters through is diffuse transmission",shading)
         }
     case .Subsurface_Profile:
     case .Thin_Translucent:
@@ -796,14 +798,17 @@ strip_vertex_alpha :: proc(g:^Graph,n:u32) -> u32 {
 SUBSURFACE_RADIUS_DEFAULT :: f32(0.015)
 SUBSURFACE_SKIN_RADIUS :: f32(0.012)
 
-// The base color as Mirai lights it: thin / TwoSidedFoliage splits into
-// Material_Diffuse_Transmission; solid Subsurface / PreintegratedSkin /
-// SubsurfaceProfile wires directly to Mirai's Material_Subsurface.
+// The base color as Mirai lights it: thin or blended / TwoSidedFoliage splits
+// into Material_Diffuse_Transmission; solid Subsurface / PreintegratedSkin /
+// SubsurfaceProfile wires directly to Mirai's Material_Subsurface. A blended
+// layer has no volume behind its surface to scatter in: what it lets through
+// is diffuse transmission.
 @(private)
 base_color_lit :: proc(e:^Evaluator,base,scattered:u32,roots:[Attribute]u32,connected:[Attribute]bool,blend:Blend,shading:Shading,thin:bool) -> u32 {
     g:=e.g
     base_color:=base
-    transmits:=shading==.Two_Sided_Foliage || thin && (shading==.Subsurface || shading==.Preintegrated_Skin)
+    blended:=blend!=.Opaque && blend!=.Masked
+    transmits:=shading==.Two_Sided_Foliage || (thin || blended) && (shading==.Subsurface || shading==.Preintegrated_Skin)
     if !transmits && (shading==.Subsurface || shading==.Preintegrated_Skin || shading==.Subsurface_Profile) {
         color:=scattered!=NONE ? unary(g,.Saturate,convert(g,scattered,3)) : constant(g,ATTRIBUTE_DEFAULTS[.Subsurface_Color],3)
         weight:=scalar(g,1)
