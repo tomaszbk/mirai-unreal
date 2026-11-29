@@ -862,19 +862,23 @@ read-ahead.
 - **Each texture is built once per import.** The same image with the same build options is in
   every package that shows its material: the first model that builds it (a package read ahead, a
   mesh, the materials the translation writes or a material read ahead) keeps a copy in `c.built`
-  (`Built_Textures`, with its own lock), and the others take it as built. Under the floor it is let
-  go with the images.
+  (`Built_Textures`, with its own lock), and the others take it as built. A copy that would take
+  the table past `BUILT_BUDGET` bytes lets go of those it holds first; under the floor they are
+  let go with the images.
 
-- **Memory floor.** A level import leaves `MEMORY_FLOOR` of the machine's memory free, measured at
-  that moment (`base.memory_stats`). A read starts if the available memory, minus what the running
-  ones are estimated to still take (`READ_COST` bytes per package byte), stays above the floor, and
-  no more run than workers; a package that does not start is read by the translation when it
-  reaches it, after writing and releasing the previous ones and, under the floor, after releasing
-  the images and after the running reads finish. With memory under the floor, the `Builder`
-  releases its images before building materials if nobody is outside (`builder_room`), and the
-  level, between imports, after the decoding jobs (`builder_settle`); textures are decoded again,
-  one at a time while memory is short. It never fails for memory: it goes slower. If the system
-  does not say how much there is, there is no floor.
+- **Memory budgets and floor.** What a level import holds for the next materials follows those it
+  writes next, not the number it wrote: the `Builder` holds at most `IMAGES_BUDGET` bytes of
+  decoded textures and images (`builder_bytes`) before building materials, releasing them if
+  nobody is outside (`builder_room`), and the level releases them between imports, after the
+  decoding jobs (`builder_settle`), when over that budget. Reading ahead leaves `MEMORY_FLOOR` of
+  the machine's memory free, measured at that moment (`base.memory_stats`): a read starts if the
+  available memory, minus what the running ones are estimated to still take (`READ_COST` bytes per
+  package byte), stays above the floor, and no more run than workers; a package that does not
+  start is read by the translation when it reaches it, after writing and releasing the previous
+  ones and, under the floor, after releasing the images and the built textures and after the
+  running reads finish. Textures are decoded again, one at a time while over the budget. If the
+  system does not say how much memory there is, there is no floor. Running out of memory is an
+  error that names the materials (`materials_write`), never an index past what was not made.
 - A package requested before its turn is read at once. Those started before the request, which the
   translation passed over, stop occupying a worker: otherwise read-ahead stalls. Packages of what
   the translation does not ask for (silent or editor-only actors, hidden instanced ones) are not
