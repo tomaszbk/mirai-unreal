@@ -39,6 +39,8 @@ the_height_fog_of_an_unreal_level_fills_its_box_with_its_density_and_glow :: pro
         color:[3]f32,
         anisotropy:f32,
         ground:f64, // Unreal's z of the bottom of a landscape, cm; 0: none
+        start_cm:f32,
+        start_m:f32,
     }
     cases:=[]Case{
         {
@@ -51,6 +53,8 @@ the_height_fog_of_an_unreal_level_fills_its_box_with_its_density_and_glow :: pro
             glow={0,0,0},
             color={1,1,1},
             anisotropy=0.2,
+            start_cm=450,
+            start_m=4.5,
         },
         {
             volumetric=true,
@@ -62,9 +66,11 @@ the_height_fog_of_an_unreal_level_fills_its_box_with_its_density_and_glow :: pro
             glow=volumetric_glow({0.1,0.05,0},volumetric_rate(0.028094999492168427,1)),
             color={0.8,0.6,0.4},
             anisotropy=0.5,
+            start_cm=-200,
+            start_m=0,
         },
-        {glow={0.447,0.638,1}},
-        {glow={0.447,0.638,1},ground=-20000},
+        {glow={0.447,0.638,1},start_cm=1570,start_m=15.7},
+        {glow={0.447,0.638,1},ground=-20000,start_cm=-100,start_m=0},
     }
     directory,_:=os.temp_directory(context.temp_allocator)
     for test_case,n in cases {
@@ -103,6 +109,9 @@ the_height_fog_of_an_unreal_level_fills_its_box_with_its_density_and_glow :: pro
             fixture.linear_color_property(&props,&l.w,"VolumetricFogEmissive",{test_case.emissive.r,test_case.emissive.g,test_case.emissive.b,1})
             fixture.float_property(&props,&l.w,"VolumetricFogScatteringDistribution",test_case.distribution)
             fixture.float_property(&props,&l.w,"VolumetricFogExtinctionScale",test_case.extinction_scale)
+            if test_case.start_cm!=0 {fixture.float_property(&props,&l.w,"VolumetricFogStartDistance",test_case.start_cm)}
+        } else if test_case.start_cm!=0 {
+            fixture.float_property(&props,&l.w,"StartDistance",test_case.start_cm)
         }
         second:=fixture.bytes_make()
         fixture.float_property(&second,&l.w,"FogDensity",0.2)
@@ -124,6 +133,9 @@ the_height_fog_of_an_unreal_level_fills_its_box_with_its_density_and_glow :: pro
         report,error:=unreal_scene.level_import(level,fixture.into(root,imports),provider.translators[:provider.count],"-")
         if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
         defer unreal_scene.level_report_destroy(&report)
+        for w in report.imports.warnings {
+            testing.expectf(t,!strings.contains(w,"starts at the eye"),"case %d: unexpected start distance warning: %s",n,w)
+        }
         types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
         scene:asset.Scene
         if !testing.expect_value(t,asset.scene_load(&scene,&types,report.scene_path),asset.Error.None) {return}
@@ -144,6 +156,7 @@ the_height_fog_of_an_unreal_level_fills_its_box_with_its_density_and_glow :: pro
             testing.expectf(t,bounded && place.shape==.Box && abs(place.extents.x-1024)<1e-2 && abs(place.extents.y-1024)<1e-2 && abs(place.extents.z-1024)<1e-2,"case %d: the box of the level: %v",n,place)
             expected_glow:=([3]f32{}) if (test_case.volumetric && e.name!="Mist") else test_case.glow
             testing.expectf(t,volume.glow==expected_glow && volume.color==test_case.color && abs(volume.anisotropy-test_case.anisotropy)<1e-6,"case %d (%s): glow %v (expected %v), color %v, anisotropy %v",n,e.name,volume.glow,expected_glow,volume.color,volume.anisotropy)
+            testing.expectf(t,abs(volume.start_distance-test_case.start_m)<1e-5,"case %d (%s): start_distance %v, not %v",n,e.name,volume.start_distance,test_case.start_m)
             if e.name=="Mist" {
                 found=true
                 transform,_:=asset.scene_get(&scene,e.id,"Transform",core.Transform)
@@ -237,6 +250,9 @@ under_a_sky_atmosphere_the_height_fog_glows_with_the_light_of_its_sky :: proc(t:
         report,error:=unreal_scene.level_import(level,fixture.into(root,imports),provider.translators[:provider.count],"-")
         if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
         defer unreal_scene.level_report_destroy(&report)
+        for w in report.imports.warnings {
+            testing.expectf(t,!strings.contains(w,"starts at the eye"),"case %d: unexpected start distance warning: %s",n,w)
+        }
         lobe,taken:=false,!test_case.volumetric
         for w in report.imports.warnings {
             lobe||=strings.contains(w,"glow around its sun") && strings.contains(w,"with shadows")

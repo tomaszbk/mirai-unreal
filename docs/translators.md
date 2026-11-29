@@ -179,20 +179,21 @@ the first of a scene, and the others are a warning.
   `VolumetricFogAlbedo` becomes `color` (clamped to `[0, 1]`),
   `VolumetricFogScatteringDistribution` becomes `anisotropy`, `FogDensity` (including
   `SecondFogData`) is scaled by Unreal's volumetric match factor and `VolumetricFogExtinctionScale`
-  (`density * 0.05 * scale` per metre), and `VolumetricFogEmissive` (`* 0.01` nits/m) becomes
+  (`density * 0.05 * scale` per metre), `VolumetricFogStartDistance` becomes `start_distance` in
+  metres (clamped to zero), and `VolumetricFogEmissive` (`* 0.01` nits/m) becomes
   `glow` divided by base density so emission per metre matches at the base (`SecondFogData` does
   not double-count emissive). The distance limit where Unreal falls back to height fog is reported
   as a warning.
 - Without `bEnableVolumetricFog`, its inscattering luminance (`FogInscatteringLuminance`, or
   `FogInscatteringColor` in older packages) is the `glow`; under a `SkyAtmosphere` it also adds
-  the distant sky light (`unreal_scene.fog_sky`), `FogDensity` is converted in powers of two, and
+  the distant sky light (`unreal_scene.fog_sky`), `FogDensity` is converted in powers of two,
+  `StartDistance` becomes `start_distance` in metres (clamped to zero), and
   the sun lobe (`DirectionalInscatteringLuminance` + `DirectionalInscatteringExponent`) maps to
   shadowed sun scattering via `lobe_scatter`.
 - What Mirai does not draw is a warning: the distance where Unreal's volumetric fog ends and its
   height-fog fallback starts; for non-volumetric height fog, that Mirai's scattered sun is
   shadowed, starts at the eye and also scatters the light around by its `color`; its cubemap
-  colors and what depends on the eye (`StartDistance`, `EndDistance`, `FogCutoffDistance`,
-  `FogMaxOpacity`).
+  colors and what else depends on the eye (`EndDistance`, `FogCutoffDistance`, `FogMaxOpacity`).
 
 ## Lens (`unreal_lens`)
 

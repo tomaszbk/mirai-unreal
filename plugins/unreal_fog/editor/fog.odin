@@ -31,9 +31,10 @@ import fog "plugins:fog/runtime"
 // Unreal's `0.5 * VolumetricFogExtinctionScale` match factor (`volumetric_rate`).
 // Without `bEnableVolumetricFog`, Mirai translates Unreal's legacy height fog
 // (`FogInscatteringLuminance` + atmosphere sky into `glow`, and its sun lobe
-// into `lobe_scatter`). What depends on the eye (where the fog starts and
-// stops being drawn and the opacity it stops at) and its cubemap colors are
-// left out with a warning.
+// into `lobe_scatter`). `StartDistance` (or `VolumetricFogStartDistance` when
+// volumetric) becomes `start_distance` in metres. What else depends on the eye
+// (where the fog stops being drawn and the opacity it stops at) and its
+// cubemap colors are left out with a warning.
 // Unreal draws one height fog in a scene, the first: so does the import.
 @(storage)
 Fog_Unreal :: struct {provider:unreal_scene.Translator_Provider}
@@ -170,11 +171,13 @@ fogs_translate :: proc(c:^unreal_scene.Context,actors:[]int) -> int {
             emissive,_:=unreal_scene.color_of(d,ref,"VolumetricFogEmissive",{})
             spread,_:=level.real_of(d,ref,"VolumetricFogScatteringDistribution",0.2)
             extinction_scale,_=level.real_of(d,ref,"VolumetricFogExtinctionScale",1)
+            vstart,_:=level.real_of(d,ref,"VolumetricFogStartDistance",0)
             rate:=volumetric_rate(density,extinction_scale)
             volume.color={clamp(albedo.r,0,1),clamp(albedo.g,0,1),clamp(albedo.b,0,1)}
             volume.anisotropy=f32(clamp(spread,-ANISOTROPY_MOST,ANISOTROPY_MOST))
             volume.glow=volumetric_glow(emissive,rate)
             volume.density=f32(rate)
+            volume.start_distance=f32(max(vstart,0)/100)
         } else {
             version,versioned:=unreal.custom_version(level.library_package(d.library,int(ref.pkg)),unreal.UE5_MAIN_STREAM_VERSION)
             glow,directional:[3]f32
@@ -203,6 +206,8 @@ fogs_translate :: proc(c:^unreal_scene.Context,actors:[]int) -> int {
             if volume.color=={} {volume.anisotropy=0}
             volume.glow=glow
             volume.density=f32(fog_rate(density))
+            start,_:=level.real_of(d,ref,"StartDistance",0)
+            volume.start_distance=f32(max(start,0)/100)
         }
         volume.falloff=f32(fog_rate(falloff))
         volume.zone.blend=0
@@ -235,9 +240,7 @@ fogs_translate :: proc(c:^unreal_scene.Context,actors:[]int) -> int {
         if volume.base>0 {unreal_scene.warn(c,"%s: under %s Unreal's fog grows thicker without end, %.3g times at the bottom of the level, %.3g m lower; Mirai's holds its density there",label,base<height?"the bottom of the landscape":"the height of its actor",math.exp(f64(volume.falloff*volume.base)),volume.base)}
         if volumetric {
             distance,_:=level.real_of(d,ref,"VolumetricFogDistance",6000)
-            vstart,_:=level.real_of(d,ref,"VolumetricFogStartDistance",0)
-            unreal_scene.warn(c,"%s: Unreal limits volumetric fog to %.3g m from the eye and falls back to height fog past it; Mirai carries the volumetric medium (albedo %v, anisotropy %.3g, extinction scale %.3g) to the horizon",label,(vstart+distance)/100,volume.color,volume.anisotropy,extinction_scale)
-            if vstart>0 {unreal_scene.warn(c,"%s: Unreal starts volumetric fog %.3g m from the eye; Mirai's medium is in the world and starts at the eye",label,vstart/100)}
+            unreal_scene.warn(c,"%s: Unreal limits volumetric fog to %.3g m from the eye and falls back to height fog past it; Mirai carries the volumetric medium (albedo %v, anisotropy %.3g, extinction scale %.3g) to the horizon",label,f64(volume.start_distance)+distance/100,volume.color,volume.anisotropy,extinction_scale)
         } else {
             if lobe!={} {
                 from,_:=level.real_of(d,ref,"DirectionalInscatteringStartDistance",10000)
@@ -248,7 +251,6 @@ fogs_translate :: proc(c:^unreal_scene.Context,actors:[]int) -> int {
                 }
             }
             if opacity,_:=level.real_of(d,ref,"FogMaxOpacity",1);opacity<1 {unreal_scene.warn(c,"%s: its fog stops at an opacity of %.2g in Unreal; a medium in Mirai lets less through the more of it there is",label,opacity)}
-            if start,_:=level.real_of(d,ref,"StartDistance",0);start>0 {unreal_scene.warn(c,"%s: its fog starts %.3g m from the eye in Unreal; Mirai's medium is in the world and starts at the eye",label,start/100)}
             if cutoff,_:=level.real_of(d,ref,"FogCutoffDistance",0);cutoff>0 {unreal_scene.warn(c,"%s: its fog stops %.3g m from the eye in Unreal; Mirai's medium is in the world and goes on to the sky",label,cutoff/100)}
             if end,_:=level.real_of(d,ref,"EndDistance",0);end>0 {unreal_scene.warn(c,"%s: its fog thickens only to %.3g m from the eye in Unreal; Mirai's medium thickens all the way",label,end/100)}
         }
