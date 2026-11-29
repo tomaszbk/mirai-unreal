@@ -31,9 +31,10 @@ import fog "plugins:fog/runtime"
 // Unreal's `0.5 * VolumetricFogExtinctionScale` match factor (`volumetric_rate`).
 // Without `bEnableVolumetricFog`, Mirai translates Unreal's height fog
 // (`FogInscatteringLuminance` + atmosphere sky into `glow`). `StartDistance`
-// (or `VolumetricFogStartDistance` when volumetric) becomes `start_distance` in metres. What else depends on the eye
-// (where the fog stops being drawn and the opacity it stops at) and its
-// cubemap colors are left out with a warning.
+// (or `VolumetricFogStartDistance` when volumetric) becomes `start_distance`
+// in metres. What else depends on the eye (where the fog stops being drawn
+// and the opacity it stops at) and its cubemap colors are left out with a
+// warning.
 // Unreal draws one height fog in a scene, the first: so does the import.
 @(storage)
 Fog_Unreal :: struct {provider:unreal_scene.Translator_Provider}
