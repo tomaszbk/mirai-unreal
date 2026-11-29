@@ -122,6 +122,7 @@ Evaluator :: struct {
     names:[dynamic]string,       // of the material functions and collection parameters evaluated, in the order met
     depth:int,
     ue5:bool,
+    tangent_space_normal:bool, // Material.bTangentSpaceNormal (default true); false means Normal is in Unreal world space
     fuzz:[2]u32, // the color and weight of fibers over the surface a legacy function asks for; NONE: none
     exposure_relative:bool, // the graph undoes the exposure (EyeAdaptationInverse)
     diffuse_transmission:[2]u32, // the color and weight of the light a thin surface lets through; NONE: none
@@ -141,6 +142,7 @@ Evaluator :: struct {
 
 evaluator_init :: proc(e:^Evaluator,lib:^Library,g:^Graph,allocator:=context.allocator) {
     e.lib,e.g=lib,g
+    e.tangent_space_normal=true
     e.fuzz={NONE,NONE}
     e.diffuse_transmission={NONE,NONE}
     e.subsurface={NONE,NONE,NONE}
@@ -570,7 +572,13 @@ expression_build :: proc(e:^Evaluator,o:Object,output:i32,scope:i32) -> Value {
         row:[Attribute]u32
         for name,attribute in ATTRIBUTE_NAMES {
             node,connected:=pin(e,o,name,scope)
-            if !connected {node=constant(g,ATTRIBUTE_DEFAULTS[attribute],ATTRIBUTE_WIDTHS[attribute])}
+            if !connected {
+                if attribute==.Normal && !e.tangent_space_normal {
+                    node=context_value(g,.Vertex_Normal,3)
+                } else {
+                    node=constant(g,ATTRIBUTE_DEFAULTS[attribute],ATTRIBUTE_WIDTHS[attribute])
+                }
+            }
             row[attribute]=node
         }
         append(&e.aggregates,row)
@@ -1617,7 +1625,13 @@ set_attributes :: proc(e:^Evaluator,o:Object,scope:i32) -> Value {
         if view,error:=unreal.property_array(p,inputs);error.code==.None {elements=inputs_elements(p,view)}
     }
     row:[Attribute]u32
-    for attribute in Attribute {row[attribute]=constant(g,ATTRIBUTE_DEFAULTS[attribute],ATTRIBUTE_WIDTHS[attribute])}
+    for attribute in Attribute {
+        if attribute==.Normal && !e.tangent_space_normal {
+            row[attribute]=context_value(g,.Vertex_Normal,3)
+        } else {
+            row[attribute]=constant(g,ATTRIBUTE_DEFAULTS[attribute],ATTRIBUTE_WIDTHS[attribute])
+        }
+    }
     if len(elements)>0 && elements[0].expression!=0 {
         base:=input_value(e,o,elements[0],scope)
         switch {

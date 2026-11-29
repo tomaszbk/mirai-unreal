@@ -2567,3 +2567,123 @@ a_dome_only_a_program_computes_is_a_sky_program :: proc(t:^testing.T) {
         if c.compiles {program_compiles(t,program)}
     }
 }
+
+// bTangentSpaceNormal=false takes Normal in Unreal world space (through
+// unreal_to_mirai, never unreal_tangent_to_world), leaves an unconnected
+// Normal at the mesh vertex normal, does not drop constant (0,0,-1) as flat
+// tangent-space (0,0,+1), and compiles TwoSided (0,0,1)*TwoSidedSign grass.
+@(test)
+world_space_and_foliage_normals_translate_faithfully :: proc(t:^testing.T) {
+    // 1. bTangentSpaceNormal=false with constant world-up (0,0,1) -> unreal_to_mirai -> Mirai +Y.
+    {
+        b:=material_begin("M_Grass_WorldUp")
+        w:=fx.writer(&b.p)
+        fx.color_put(&w,"Constant",{0,0,1,1})
+        up:=expression(&b,"Constant3Vector","Up",&w)
+        m:=fx.writer(&b.p)
+        fx.bool_put(&m,"bTangentSpaceNormal",false)
+        fx.bool_put(&m,"TwoSided",true)
+        fx.input_put(&m,"BaseColor","ColorMaterialInput",{use_constant=true,constant={0.2,0.5,0.1,1}})
+        fx.input_put(&m,"Normal","VectorMaterialInput",{expression=up})
+        b.p.exports[0].data=fx.finish(&m)
+        lib:Library
+        library_with(&lib,{"/Game/M/M_Grass_WorldUp",fx.package_bytes(&b.p,"/Game/M/M_Grass_WorldUp")})
+        defer library_destroy(&lib)
+        translated,ok:=translate_one(t,&lib,"/Game/M/M_Grass_WorldUp")
+        if !ok {return}
+        defer translated_destroy(&translated)
+        testing.expect(t,!translated_is_standard(&translated),"world-space normal (0,0,1) must not be dropped as flat tangent normal")
+        testing.expectf(t,strings.contains(translated.program.source,"s.normal=normalize(unreal_to_mirai(float3(0.0,0.0,1.0)));"),"expected world-space unreal_to_mirai:\n%s",translated.program.source)
+        testing.expectf(t,!strings.contains(translated.program.source,"s.normal=normalize(unreal_tangent_to_world("),"must not transform world-space normal by tangent frame:\n%s",translated.program.source)
+        program_compiles(t,translated.program)
+    }
+
+    // 2. bTangentSpaceNormal=false with Normal unconnected keeps the mesh vertex normal.
+    {
+        b:=material_begin("M_WorldNormal_Unconnected")
+        m:=fx.writer(&b.p)
+        fx.bool_put(&m,"bTangentSpaceNormal",false)
+        fx.input_put(&m,"BaseColor","ColorMaterialInput",{use_constant=true,constant={0.4,0.4,0.4,1}})
+        b.p.exports[0].data=fx.finish(&m)
+        lib:Library
+        library_with(&lib,{"/Game/M/M_WorldNormal_Unconnected",fx.package_bytes(&b.p,"/Game/M/M_WorldNormal_Unconnected")})
+        defer library_destroy(&lib)
+        translated,ok:=translate_one(t,&lib,"/Game/M/M_WorldNormal_Unconnected")
+        if !ok {return}
+        defer translated_destroy(&translated)
+        testing.expect(t,translated_is_standard(&translated),"unconnected Normal with bTangentSpaceNormal=false keeps mesh normal without a program")
+    }
+
+    // 3. bTangentSpaceNormal=false with bUseMaterialAttributes=true and Normal unconnected keeps mesh normal.
+    {
+        b:=material_begin("M_WorldNormal_Attr")
+        w:=fx.writer(&b.p)
+        fx.color_put(&w,"Constant",{0.3,0.6,0.2,1})
+        col:=expression(&b,"Constant3Vector","Col",&w)
+        w=fx.writer(&b.p)
+        fx.input_put(&w,"BaseColor","ExpressionInput",{expression=col})
+        make_attr:=expression(&b,"MakeMaterialAttributes","MA",&w)
+        m:=fx.writer(&b.p)
+        fx.bool_put(&m,"bTangentSpaceNormal",false)
+        fx.bool_put(&m,"bUseMaterialAttributes",true)
+        fx.input_put(&m,"MaterialAttributes","MaterialAttributesInput",{expression=make_attr})
+        b.p.exports[0].data=fx.finish(&m)
+        lib:Library
+        library_with(&lib,{"/Game/M/M_WorldNormal_Attr",fx.package_bytes(&b.p,"/Game/M/M_WorldNormal_Attr")})
+        defer library_destroy(&lib)
+        translated,ok:=translate_one(t,&lib,"/Game/M/M_WorldNormal_Attr")
+        if !ok {return}
+        defer translated_destroy(&translated)
+        testing.expect(t,translated_is_standard(&translated),"MakeMaterialAttributes with unconnected Normal and bTangentSpaceNormal=false stays standard")
+    }
+
+    // 4. bTangentSpaceNormal=true with constant flipped normal (0,0,-1) is not dropped as flat (0,0,+1).
+    {
+        b:=material_begin("M_Tangent_Flipped")
+        w:=fx.writer(&b.p)
+        fx.color_put(&w,"Constant",{0,0,-1,1})
+        down:=expression(&b,"Constant3Vector","Down",&w)
+        m:=fx.writer(&b.p)
+        fx.input_put(&m,"BaseColor","ColorMaterialInput",{use_constant=true,constant={0.5,0.5,0.5,1}})
+        fx.input_put(&m,"Normal","VectorMaterialInput",{expression=down})
+        b.p.exports[0].data=fx.finish(&m)
+        lib:Library
+        library_with(&lib,{"/Game/M/M_Tangent_Flipped",fx.package_bytes(&b.p,"/Game/M/M_Tangent_Flipped")})
+        defer library_destroy(&lib)
+        translated,ok:=translate_one(t,&lib,"/Game/M/M_Tangent_Flipped")
+        if !ok {return}
+        defer translated_destroy(&translated)
+        testing.expect(t,!translated_is_standard(&translated),"constant (0,0,-1) is not flat (0,0,+1)")
+        testing.expectf(t,strings.contains(translated.program.source,"s.normal=normalize(unreal_tangent_to_world(ctx,float3(0.0,0.0,-1.0)));"),"expected flipped tangent normal:\n%s",translated.program.source)
+        program_compiles(t,translated.program)
+    }
+
+    // 5. TwoSided grass with tangent-space (0,0,1) * TwoSidedSign translates and compiles.
+    {
+        b:=material_begin("M_Grass_TwoSided")
+        w:=fx.writer(&b.p)
+        fx.color_put(&w,"Constant",{0,0,1,1})
+        flat:=expression(&b,"Constant3Vector","Flat",&w)
+        w=fx.writer(&b.p)
+        sign:=expression(&b,"TwoSidedSign","Sign",&w)
+        w=fx.writer(&b.p)
+        fx.input_put(&w,"A","ExpressionInput",{expression=flat})
+        fx.input_put(&w,"B","ExpressionInput",{expression=sign})
+        mul:=expression(&b,"Multiply","Mul",&w)
+        m:=fx.writer(&b.p)
+        fx.bool_put(&m,"TwoSided",true)
+        fx.input_put(&m,"BaseColor","ColorMaterialInput",{use_constant=true,constant={0.2,0.5,0.1,1}})
+        fx.input_put(&m,"Normal","VectorMaterialInput",{expression=mul})
+        b.p.exports[0].data=fx.finish(&m)
+        lib:Library
+        library_with(&lib,{"/Game/M/M_Grass_TwoSided",fx.package_bytes(&b.p,"/Game/M/M_Grass_TwoSided")})
+        defer library_destroy(&lib)
+        translated,ok:=translate_one(t,&lib,"/Game/M/M_Grass_TwoSided")
+        if !ok {return}
+        defer translated_destroy(&translated)
+        testing.expect(t,translated.info.two_sided)
+        testing.expectf(t,strings.contains(translated.program.source,"unreal_two_sided_sign(ctx)"),"expected TwoSidedSign:\n%s",translated.program.source)
+        testing.expectf(t,strings.contains(translated.program.source,"s.normal=normalize(unreal_tangent_to_world(ctx,"),"expected tangent-to-world normal:\n%s",translated.program.source)
+        program_compiles(t,translated.program)
+    }
+}

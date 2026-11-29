@@ -157,8 +157,9 @@ writer_output :: proc(e:^Evaluator,base,inputs:Object,slot:Virtual_Output,scope:
         attribute:=shown[int(slot)]
         roots,_:=material_outputs(e,base,inputs,{attribute},scope)
         n:=roots[attribute]
-        if slot!=.Normal || n==NONE {return nodes(n)}
-        if !prop_bool(base,"bTangentSpaceNormal",true) {return nodes(n)}
+        if slot!=.Normal {return nodes(n)}
+        if !prop_bool(base,"bTangentSpaceNormal",true) {return nodes(n!=NONE?n:context_value(g,.Vertex_Normal,3))}
+        if n==NONE {return nodes(NONE)}
         t,b,v:=tangent_frame(e)
         return nodes(frame_vector(g,convert(g,n,3),t,b,v))
     case .World_Height:

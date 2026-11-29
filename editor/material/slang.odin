@@ -645,14 +645,14 @@ program_build :: proc(t:^Translated_Material,e:^Evaluator,base_color,alpha,metal
     g:=&t.graph
     out:=t.allocator
     // A normal the standard model holds as a map stays one; the program sees it in ctx.normal.
-    map_normal:=normal==NONE || is_constant(g,normal) && g.nodes[normal].value.x==0 && g.nodes[normal].value.y==0
-    // A landscape turns its normal by its own frame, not by the tangents of
-    // the terrain: the normal is in the world, in Unreal's axes.
+    map_normal:=normal==NONE || e.tangent_space_normal && is_constant(g,normal) && g.nodes[normal].value.x==0 && g.nodes[normal].value.y==0 && g.nodes[normal].value.z>0
+    // A landscape turns a tangent-space normal by its own frame, not by the
+    // tangents of the terrain: the normal is in the world, in Unreal's axes.
     landscape:=e.landscape!=nil
     normal:=normal
     if landscape {
         for &image in t.images {image=MAP_NONE}
-        if !map_normal {
+        if !map_normal && e.tangent_space_normal {
             tangent,bitangent,vertex_normal:=tangent_frame(e)
             normal=frame_vector(g,convert(g,normal,3),tangent,bitangent,vertex_normal)
         }
@@ -704,7 +704,7 @@ program_build :: proc(t:^Translated_Material,e:^Evaluator,base_color,alpha,metal
         set(b,&m,"occlusion",occlusion,1)
         set(b,&m,"emission",emissive,3)
         if specular!=NONE {fmt.sbprintf(b,"    unreal_specular(s,%s);\n",operand(&m,specular,1))}
-        if !map_normal && landscape {
+        if !map_normal && (landscape || !e.tangent_space_normal) {
             fmt.sbprintf(b,"    s.normal=normalize(unreal_to_mirai(%s));\n",operand(&m,normal,3))
         } else if landscape {
             strings.write_string(b,"    s.normal=normalize(landscape.normal);\n")

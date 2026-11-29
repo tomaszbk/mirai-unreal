@@ -210,6 +210,7 @@ translate :: proc(lib:^Library,material:Object,options:Options={},allocator:=con
     e.writers=options.writers
     e.material=t.path
     e.ue5=base_material.pkg.p.summary.version_ue5>0
+    e.tangent_space_normal=prop_bool(base_material,"bTangentSpaceNormal",true)
 
     // The inputs: on the material in UE4, on its editor-only data in UE5.
     inputs:=base_material
@@ -473,6 +474,7 @@ offset_collapses :: proc(e:^Evaluator,o:Object,input:Input) -> bool {
 material_outputs :: proc(e:^Evaluator,material,inputs:Object,wanted:bit_set[Attribute],scope:i32) -> (roots:[Attribute]u32,connected:[Attribute]bool) {
     g:=e.g
     for &root,attribute in roots {root=constant(g,ATTRIBUTE_DEFAULTS[attribute],ATTRIBUTE_WIDTHS[attribute])}
+    if !prop_bool(material,"bTangentSpaceNormal",true) {roots[.Normal]=NONE}
     if prop_bool(material,"bUseMaterialAttributes",false) {
         value:=pin_value(e,inputs,"MaterialAttributes",scope)
         if value.aggregate<0 {
@@ -652,6 +654,7 @@ translate_values :: proc(t:^Translated_Material,e:^Evaluator,roots:[Attribute]u3
     for &root,a in roots {
         if connected[a] && root==NONE {
             note(e,"%s could not be translated; it keeps the value Unreal gives it unconnected",ATTRIBUTE_NAMES[a])
+            if a==.Normal && !e.tangent_space_normal {continue}
             root=constant(g,ATTRIBUTE_DEFAULTS[a],ATTRIBUTE_WIDTHS[a])
         }
     }
@@ -685,6 +688,7 @@ translate_values :: proc(t:^Translated_Material,e:^Evaluator,roots:[Attribute]u3
 
     emissive:=roots[.Emissive]
     metallic,roughness,specular,occlusion,normal:=roots[.Metallic],roots[.Roughness],roots[.Specular],roots[.Ambient_Occlusion],roots[.Normal]
+    if !e.tangent_space_normal && normal!=NONE && g.nodes[normal].op==.Vertex_Normal {normal=NONE}
     if !highlight {specular=scalar(g,0)}
     if shading==.Unlit {
         metallic,roughness,specular,occlusion,normal=NONE,NONE,NONE,NONE,NONE
@@ -1132,6 +1136,7 @@ glass_set :: proc(e:^Evaluator,info:^asset.Material_Info,ior:f32,shading:Shading
 // Lerp from the flat normal to a map is taken as its normal_scale.
 @(private)
 normal_map :: proc(t:^Translated_Material,e:^Evaluator,normal:u32) -> bool {
+    if !e.tangent_space_normal {return false}
     g:=&t.graph
     info:=&t.info
     if value,ok:=evaluate_constant(g,normal);ok {
