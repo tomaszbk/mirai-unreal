@@ -72,31 +72,130 @@ texture_build_input :: proc(texture:^Texture,decoded:^Decoded,allocator:=context
             read=stored
         }
     }
+    op:=color_op_make(texture)
     cube:=texture.kind==.Cube || texture.kind==.Cube_Array
     switch {
     case cube && texture.long_lat:
-        input.source,error=cube_long_lat(from,&read,&stored,allocator)
+        input.source,error=cube_long_lat(from,&read,&stored,&op,allocator)
     case cube && slices%FACES==0:
-        input.source,error=cube_faces(from,&read,&stored,allocator)
+        input.source,error=cube_faces(from,&read,&stored,&op,allocator)
     case:
-        input.source,error=source_copy(from,&read,&stored,allocator)
+        input.source,error=source_copy(from,&read,&stored,&op,allocator)
     }
     if error.code!=.None {return {},error}
     return
 }
 
-// The texels of from, read with one transfer and written with another.
 @(private="file")
-source_copy :: proc(from:textures.Source,read,stored:^textures.Transfer,allocator:mem.Allocator) -> (source:textures.Source,error:unreal.Error) {
+Color_Op :: struct {
+    active:bool,
+    has_adjustments:bool,
+    no_alpha:bool,
+    adjustments:Color_Adjustments,
+    chroma_linear:[3]f32,
+}
+
+@(private="file")
+color_op_make :: proc(texture:^Texture) -> (op:Color_Op) {
+    // Unreal skips UTexture color adjustments on normal maps.
+    op.has_adjustments=texture.has_adjustments && texture.usage!=.Normal
+    op.no_alpha=texture.no_alpha
+    op.active=op.has_adjustments || op.no_alpha
+    if !op.has_adjustments {return}
+    op.adjustments=texture.adjustments
+    if op.adjustments.chroma_key {
+        srgb:=textures.transfer_make(true)
+        for i in 0..<3 {op.chroma_linear[i]=srgb.table[op.adjustments.chroma_color[i]]}
+    }
+    return
+}
+
+@(private="file")
+linear_rgb_to_hsv :: proc "contextless" (r,g,b:f32) -> (h,s,v:f32) {
+    hi:=max(r,max(g,b))
+    lo:=min(r,min(g,b))
+    delta:=hi-lo
+    v=hi
+    if hi>0 {s=delta/hi}
+    if delta>0 {
+        switch {
+        case hi==r: h=60*((g-b)/delta)
+        case hi==g: h=60*(2+(b-r)/delta)
+        case:       h=60*(4+(r-g)/delta)
+        }
+        if h<0 {h+=360}
+    }
+    return
+}
+
+@(private="file")
+hsv_to_linear_rgb :: proc "contextless" (h,s,v:f32) -> (r,g,b:f32) {
+    h_mod:=math.mod(h,360)
+    if h_mod<0 {h_mod+=360}
+    sector:=h_mod/60
+    i:=int(math.floor(sector))
+    f:=sector-f32(i)
+    p:=v*(1-s)
+    q:=v*(1-s*f)
+    t:=v*(1-s*(1-f))
+    switch i%6 {
+    case 0: return v,t,p
+    case 1: return q,v,p
+    case 2: return p,v,t
+    case 3: return p,q,v
+    case 4: return t,p,v
+    }
+    return v,p,q
+}
+
+@(private="file")
+color_adjust :: proc "contextless" (pixel:[4]f32,op:^Color_Op) -> [4]f32 {
+    if !op.active {return pixel}
+    out:=pixel
+    if op.has_adjustments {
+        a:=op.adjustments
+        if a.chroma_key {
+            threshold:=max(a.chroma_threshold,0)
+            if abs(out.r-op.chroma_linear.r)<=threshold && abs(out.g-op.chroma_linear.g)<=threshold && abs(out.b-op.chroma_linear.b)<=threshold {
+                return {0,0,0,1 if op.no_alpha else 0}
+            }
+        }
+        if a.brightness!=1 || a.brightness_curve!=1 || a.vibrance!=0 || a.saturation!=1 || a.hue!=0 {
+            h,s,v:=linear_rgb_to_hsv(out.r,out.g,out.b)
+            v*=a.brightness
+            if a.brightness_curve!=1 && v>0 {v=math.pow(v,a.brightness_curve)}
+            v=max(v,0)
+            if a.vibrance!=0 && s>0 && s<1 {s=clamp(s+clamp(a.vibrance,0,1)*(1-s)*s,0,1)}
+            s=clamp(s*a.saturation,0,1)
+            if a.hue!=0 {h+=a.hue}
+            out.r,out.g,out.b=hsv_to_linear_rgb(h,s,v)
+        }
+        if a.rgb_curve!=1 {
+            out.r=math.pow(out.r,a.rgb_curve) if out.r>0 else 0
+            out.g=math.pow(out.g,a.rgb_curve) if out.g>0 else 0
+            out.b=math.pow(out.b,a.rgb_curve) if out.b>0 else 0
+        }
+        if a.min_alpha!=0 || a.max_alpha!=1 {out.a=a.min_alpha+out.a*(a.max_alpha-a.min_alpha)}
+    }
+    if op.no_alpha {out.a=1}
+    return out
+}
+
+// The texels of from, read with one transfer, adjusted in linear RGBA and
+// written with another.
+@(private="file")
+source_copy :: proc(from:textures.Source,read,stored:^textures.Transfer,op:^Color_Op,allocator:mem.Allocator) -> (source:textures.Source,error:unreal.Error) {
     source=from
     source.allocator=allocator
     allocation_error:mem.Allocator_Error
     if source.texels,allocation_error=make([]u8,len(from.texels),allocator);allocation_error!=nil {return {},{.Out_Of_Memory,0,"texture build texels"}}
-    if read.srgb==stored.srgb && read.table==stored.table {
+    if !op.active && read.srgb==stored.srgb && read.table==stored.table {
         copy(source.texels,from.texels)
         return
     }
-    for at in 0..<from.width*from.height*max(from.layers,1) {textures.texel_write(source.texels,from.format,at,textures.texel_read(from.texels,from.format,at,read),stored)}
+    for at in 0..<from.width*from.height*max(from.layers,1) {
+        textures.texel_write(source.texels,from.format,at,color_adjust(textures.texel_read(from.texels,from.format,at,read),op),stored)
+    }
     return
 }
 
@@ -155,10 +254,10 @@ unreal_direction :: proc "contextless" (m:[3]f32) -> [3]f32 {return {-m.z,m.x,m.
 // Unreal samples with the same direction of its world: each texel of a face
 // of Mirai is a texel of a face of Unreal, turned or mirrored.
 @(private="file")
-cube_faces :: proc(from:textures.Source,read,stored:^textures.Transfer,allocator:mem.Allocator) -> (source:textures.Source,error:unreal.Error) {
+cube_faces :: proc(from:textures.Source,read,stored:^textures.Transfer,op:^Color_Op,allocator:mem.Allocator) -> (source:textures.Source,error:unreal.Error) {
     if from.width!=from.height {return {},{.Unsupported_Value,0,"the faces of a cube are not square"}}
     unreal_faces:textures.Source
-    if unreal_faces,error=source_copy(from,read,stored,allocator);error.code!=.None {return}
+    if unreal_faces,error=source_copy(from,read,stored,op,allocator);error.code!=.None {return}
     defer textures.source_destroy(&unreal_faces)
     source=unreal_faces
     source.cube,source.allocator=true,allocator
@@ -195,7 +294,7 @@ long_lat_face :: proc "contextless" (width:int) -> int {
 // and latitude, bilinear, wrapping around the longitude and clamped at the
 // poles. The faces are linear floats unless the source has 8 or 16 bits.
 @(private="file")
-cube_long_lat :: proc(from:textures.Source,read,stored:^textures.Transfer,allocator:mem.Allocator) -> (source:textures.Source,error:unreal.Error) {
+cube_long_lat :: proc(from:textures.Source,read,stored:^textures.Transfer,op:^Color_Op,allocator:mem.Allocator) -> (source:textures.Source,error:unreal.Error) {
     size:=long_lat_face(from.width)
     images:=max(from.layers,1)
     if images*FACES>asset.TEXTURE_MAX_LAYERS {return {},{.Limit,0,"cube array of longitude-latitude images"}}
@@ -203,8 +302,8 @@ cube_long_lat :: proc(from:textures.Source,read,stored:^textures.Transfer,alloca
     allocation_error:mem.Allocator_Error
     if source.texels,allocation_error=make([]u8,textures.source_bytes(source),allocator);allocation_error!=nil {return {},{.Out_Of_Memory,0,"cube of a longitude-latitude image"}}
     w,h:=from.width,from.height
-    texel :: proc(from:textures.Source,base,x,y:int,read:^textures.Transfer) -> [4]f32 {
-        return textures.texel_read(from.texels,from.format,base+y*from.width+x,read)
+    texel :: proc(from:textures.Source,base,x,y:int,read:^textures.Transfer,op:^Color_Op) -> [4]f32 {
+        return color_adjust(textures.texel_read(from.texels,from.format,base+y*from.width+x,read),op)
     }
     for image in 0..<images {
         base:=image*w*h
@@ -220,8 +319,8 @@ cube_long_lat :: proc(from:textures.Source,read,stored:^textures.Transfer,alloca
                     fx,fy:=lx-f32(x0),ly-f32(y0)
                     x1:=x0+1 if x0+1<w else 0
                     y1:=min(y0+1,h-1)
-                    top:=texel(from,base,x0,y0,read)*(1-fx)+texel(from,base,x1,y0,read)*fx
-                    bottom:=texel(from,base,x0,y1,read)*(1-fx)+texel(from,base,x1,y1,read)*fx
+                    top:=texel(from,base,x0,y0,read,op)*(1-fx)+texel(from,base,x1,y0,read,op)*fx
+                    bottom:=texel(from,base,x0,y1,read,op)*(1-fx)+texel(from,base,x1,y1,read,op)*fx
                     textures.texel_write(source.texels,source.format,((image*FACES+face)*size+y)*size+x,top*(1-fy)+bottom*fy,stored)
                 }
             }

@@ -1,5 +1,6 @@
 package unreal_texture
 
+import "core:math"
 import "core:mem"
 import "core:strings"
 import "mirai:asset"
@@ -30,6 +31,38 @@ Payload :: struct {span:unreal.Span,encoding:Payload_Encoding,raw_size:i64}
 // A rectangle of the source (a UDIM tile; one block for ordinary textures).
 Block :: struct {x,y,width,height,slices,mips:int,offset:i64}
 
+// UTexture non-destructive color adjustments (FColorAdjustmentParameters and
+// chroma key), applied in linear RGBA space when building texels (never on
+// normal maps).
+Color_Adjustments :: struct {
+    brightness:f32,       // AdjustBrightness: scales HSV value
+    brightness_curve:f32, // AdjustBrightnessCurve: raises HSV value to this power
+    vibrance:f32,         // AdjustVibrance: boosts muted HSV saturation (0..1)
+    saturation:f32,       // AdjustSaturation: scales HSV saturation
+    rgb_curve:f32,        // AdjustRGBCurve: raises linear RGB channels to this power
+    hue:f32,              // AdjustHue: offsets HSV hue in degrees
+    min_alpha:f32,        // AdjustMinAlpha: remaps alpha 0 to this
+    max_alpha:f32,        // AdjustMaxAlpha: remaps alpha 1 to this
+    chroma_key:bool,      // bChromaKeyTexture: matching pixels become transparent black
+    chroma_threshold:f32, // ChromaKeyThreshold
+    chroma_color:[4]u8,   // ChromaKeyColor, sRGB RGBA
+}
+
+COLOR_ADJUSTMENTS_DEFAULT :: Color_Adjustments{
+    brightness=1,
+    brightness_curve=1,
+    saturation=1,
+    rgb_curve=1,
+    max_alpha=1,
+    chroma_threshold=1.0/255.0,
+    chroma_color={0,0,255,255},
+}
+
+adjustments_is_default :: proc "contextless" (a:Color_Adjustments) -> bool {
+    return a.brightness==1 && a.brightness_curve==1 && a.vibrance==0 && a.saturation==1 &&
+        a.rgb_curve==1 && a.hue==0 && a.min_alpha==0 && a.max_alpha==1 && !a.chroma_key
+}
+
 Texture :: struct {
     object:unreal.Object_Ref,
     kind:Kind,
@@ -41,6 +74,9 @@ Texture :: struct {
     long_lat:bool,     // of a cube: each slice is a longitude-latitude image of a whole cube
     flip_green:bool,   // Unreal's bFlipGreenChannel
     legacy_gamma:bool, // sources saved with a 2.2 power curve instead of sRGB
+    no_alpha:bool,     // Unreal's CompressionNoAlpha: forces alpha to opaque
+    has_adjustments:bool,
+    adjustments:Color_Adjustments,
     id:unreal.Guid,    // with id_is_hash, the first 16 bytes of the BLAKE3 of the raw source
     id_is_hash:bool,
     payload:Payload,
@@ -230,6 +266,21 @@ texture_read :: proc(p:^unreal.Package,index:int,allocator:=context.allocator) -
     texture.flip_green=bool_of(p,&properties,"bFlipGreenChannel",false,e)
     // Unreal reads sources saved before UE4 465 with the 2.2 curve.
     texture.legacy_gamma=bool_of(p,&properties,"bUseLegacyGamma",p.summary.version_ue4<UE4_TEXTURE_LEGACY_GAMMA,e)
+    texture.no_alpha=bool_of(p,&properties,"CompressionNoAlpha",false,e)
+    adj:=COLOR_ADJUSTMENTS_DEFAULT
+    adj.brightness=float_of(p,&properties,"AdjustBrightness",adj.brightness,e)
+    adj.brightness_curve=float_of(p,&properties,"AdjustBrightnessCurve",adj.brightness_curve,e)
+    adj.vibrance=float_of(p,&properties,"AdjustVibrance",adj.vibrance,e)
+    adj.saturation=float_of(p,&properties,"AdjustSaturation",adj.saturation,e)
+    adj.rgb_curve=float_of(p,&properties,"AdjustRGBCurve",adj.rgb_curve,e)
+    adj.hue=float_of(p,&properties,"AdjustHue",adj.hue,e)
+    adj.min_alpha=float_of(p,&properties,"AdjustMinAlpha",adj.min_alpha,e)
+    adj.max_alpha=float_of(p,&properties,"AdjustMaxAlpha",adj.max_alpha,e)
+    adj.chroma_key=bool_of(p,&properties,"bChromaKeyTexture",false,e)
+    adj.chroma_threshold=float_of(p,&properties,"ChromaKeyThreshold",adj.chroma_threshold,e)
+    adj.chroma_color=color_of(p,&properties,"ChromaKeyColor",adj.chroma_color,e)
+    texture.adjustments=adj
+    texture.has_adjustments=!adjustments_is_default(adj)
     settings:=name_of(p,&properties,"CompressionSettings","TC_Default",e)
     if error.code!=.None {return {},error}
     switch {
@@ -309,6 +360,38 @@ int_of :: proc(p:^unreal.Package,list:^unreal.Property_List,name:string,default:
     case .Unsigned:if read.unsigned<=u64(max(i64)) {return i64(read.unsigned)}
     }
     error^={.Malformed,property.data.offset,"texture source integer"}
+    return default
+}
+
+@(private="file")
+float_of :: proc(p:^unreal.Package,list:^unreal.Property_List,name:string,default:f32,error:^unreal.Error) -> f32 {
+    property:=unreal.property_find(p,list,name)
+    if property==nil || error.code!=.None {return default}
+    read,read_error:=unreal.property_value(p,property)
+    defer unreal.value_destroy(&read)
+    if read_error.code!=.None {error^=read_error;return default}
+    v:f64
+    #partial switch read.kind {
+    case .Real:v=read.real
+    case .Signed:v=f64(read.signed)
+    case .Unsigned:v=f64(read.unsigned)
+    case:
+        error^={.Malformed,property.data.offset,"texture float"}
+        return default
+    }
+    if math.is_nan(v) || math.is_inf(v) {return default}
+    return f32(v)
+}
+
+@(private="file")
+color_of :: proc(p:^unreal.Package,list:^unreal.Property_List,name:string,default:[4]u8,error:^unreal.Error) -> [4]u8 {
+    property:=unreal.property_find(p,list,name)
+    if property==nil || error.code!=.None {return default}
+    if property.type_count>=2 && unreal.name_plain(p,property.types[1].name)=="Color" && property.data.size==4 {
+        bytes,span_error:=unreal.span_bytes(p,property.data)
+        if span_error.code!=.None {error^=span_error;return default}
+        return {bytes[2],bytes[1],bytes[0],bytes[3]}
+    }
     return default
 }
 

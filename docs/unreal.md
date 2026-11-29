@@ -97,7 +97,11 @@ size is `len(destination)` without allocating.
 - `texture_build_input` gives the engine's `cook/textures.build` level 0 of the first block and
   layer with its precision and its `Build_Options`: 8 bits as they are (the legacy 2.2 curve
   becomes sRGB), linear 16 bits that color takes to the sRGB curve, and floats as they are, HDR
-  above 1 included.
+  above 1 included. `UTexture` color adjustments (`AdjustBrightness`, `AdjustBrightnessCurve`,
+  `AdjustVibrance`, `AdjustSaturation`, `AdjustHue`, `AdjustRGBCurve`, `AdjustMinAlpha`,
+  `AdjustMaxAlpha`, `bChromaKeyTexture`/`ChromaKeyColor`/`ChromaKeyThreshold`) run in linear RGBA
+  space on non-normal textures, and `CompressionNoAlpha` forces alpha to opaque; `texture_pack`
+  records both so cached textures stay keyed on them.
   - An array keeps its slices as layers.
   - A cube gives its faces in Mirai's order and axes: each texel of a Mirai face is the Unreal one
     sampled with the same world direction (`cube_faces`, an exact permutation). A long-lat cube
@@ -456,6 +460,10 @@ it names). Everything lives in the library's arena.
   dissolve) is no mask map: the material is blended, its program covering whole where the mask
   reaches the cutoff and nothing elsewhere, and the import says why. A mask that keeps every point (unconnected, or a
   constant that reaches the cutoff) tests nothing: the material is opaque.
+- **World-space normals.** When `bTangentSpaceNormal` is false, a connected `Normal` (including a
+  constant such as world-up `(0,0,1)`) is taken in Unreal world space and written to the program
+  through `unreal_to_mirai` rather than `unreal_tangent_to_world` or a landscape's tangent frame;
+  when unconnected, the mesh's vertex normal stays untouched.
 - **Runtime virtual textures.** A `RuntimeVirtualTextureSample` (or its parameter) reads what the
   landscape that lists the texture in `RuntimeVirtualTextures` writes (`Options.writers`). The
   landscape material that reads back what it writes is its own graph at the point, with its

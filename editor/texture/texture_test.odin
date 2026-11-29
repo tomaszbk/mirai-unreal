@@ -16,6 +16,9 @@ NAMES :: [?]string{
     "CompressionSettings","TextureCompressionSettings","SRGB","BoolProperty",
     "TSF_G8","TSF_BGRA8","TSF_RGBA16","TSF_RGBA16F","TSCF_None","TSCF_UEDELTA","TSCF_UEJPEG","TC_Default","TC_Normalmap","TC_Masks",
     "TextureCube","Texture2DArray","TSF_BGRE8","TC_HDR","TC_Grayscale",
+    "FloatProperty","Color","CompressionNoAlpha",
+    "AdjustBrightness","AdjustBrightnessCurve","AdjustVibrance","AdjustSaturation","AdjustRGBCurve","AdjustHue",
+    "AdjustMinAlpha","AdjustMaxAlpha","bChromaKeyTexture","ChromaKeyThreshold","ChromaKeyColor",
 }
 
 @(private="file")
@@ -30,6 +33,7 @@ Writer :: struct {bytes:[dynamic]u8}
 
 @(private="file") u16_put :: proc(w:^Writer,value:u16) {append(&w.bytes,u8(value),u8(value>>8))}
 @(private="file") u32_put :: proc(w:^Writer,value:u32) {for i in 0..<4 {append(&w.bytes,u8(value>>uint(i*8)))}}
+@(private="file") f32_put :: proc(w:^Writer,value:f32) {u32_put(w,transmute(u32)value)}
 @(private="file") u64_put :: proc(w:^Writer,value:u64) {u32_put(w,u32(value));u32_put(w,u32(value>>32))}
 @(private="file") name_put :: proc(w:^Writer,name:string) {u32_put(w,name_index(name));u32_put(w,0)}
 @(private="file") text_put :: proc(w:^Writer,text:string) {u32_put(w,u32(len(text)+1));append(&w.bytes,..transmute([]u8)text);append(&w.bytes,0)}
@@ -51,7 +55,7 @@ tag_put :: proc(w:^Writer,name,type:string,size:int,extra:string="") {
 Fixture :: struct {width,height:int,format,compression,settings:string,srgb:bool,pixels:[]u8,class:string,slices:int}
 
 @(private="file")
-texture_package :: proc(f:Fixture) -> []u8 {
+texture_package :: proc(f:Fixture,no_alpha:=false,has_adjustments:=false,adjustments:=COLOR_ADJUSTMENTS_DEFAULT) -> []u8 {
     w:Writer
     w.bytes.allocator=context.temp_allocator
     u32_put(&w,0x9e2a83c1)
@@ -102,6 +106,24 @@ texture_package :: proc(f:Fixture) -> []u8 {
     append(&w.bytes,..source.bytes[:])
     tag_put(&w,"CompressionSettings","ByteProperty",8,"TextureCompressionSettings");name_put(&w,f.settings)
     tag_put(&w,"SRGB","BoolProperty",0,"true" if f.srgb else "false")
+    if no_alpha {tag_put(&w,"CompressionNoAlpha","BoolProperty",0,"true")}
+    if has_adjustments {
+        a:=adjustments
+        if a.brightness!=1 {tag_put(&w,"AdjustBrightness","FloatProperty",4);f32_put(&w,a.brightness)}
+        if a.brightness_curve!=1 {tag_put(&w,"AdjustBrightnessCurve","FloatProperty",4);f32_put(&w,a.brightness_curve)}
+        if a.vibrance!=0 {tag_put(&w,"AdjustVibrance","FloatProperty",4);f32_put(&w,a.vibrance)}
+        if a.saturation!=1 {tag_put(&w,"AdjustSaturation","FloatProperty",4);f32_put(&w,a.saturation)}
+        if a.rgb_curve!=1 {tag_put(&w,"AdjustRGBCurve","FloatProperty",4);f32_put(&w,a.rgb_curve)}
+        if a.hue!=0 {tag_put(&w,"AdjustHue","FloatProperty",4);f32_put(&w,a.hue)}
+        if a.min_alpha!=0 {tag_put(&w,"AdjustMinAlpha","FloatProperty",4);f32_put(&w,a.min_alpha)}
+        if a.max_alpha!=1 {tag_put(&w,"AdjustMaxAlpha","FloatProperty",4);f32_put(&w,a.max_alpha)}
+        if a.chroma_key {
+            tag_put(&w,"bChromaKeyTexture","BoolProperty",0,"true")
+            tag_put(&w,"ChromaKeyThreshold","FloatProperty",4);f32_put(&w,a.chroma_threshold)
+            tag_put(&w,"ChromaKeyColor","StructProperty",4,"Color")
+            append(&w.bytes,a.chroma_color[2],a.chroma_color[1],a.chroma_color[0],a.chroma_color[3])
+        }
+    }
     name_put(&w,"None")
     u32_put(&w,0)                 // no lazy guid
     append(&w.bytes,0,0)          // strip flags
@@ -603,4 +625,98 @@ texture_halves_convert_exactly :: proc(t:^testing.T) {
             break
         }
     }
+}
+
+// UTexture color adjustments and CompressionNoAlpha run in linear RGBA space,
+// skip normal maps, and travel through texture_pack / texture_made.
+@(test)
+texture_color_adjustments_and_made_pack :: proc(t:^testing.T) {
+    Case :: struct {
+        label:string,
+        settings:string,
+        srgb:bool,
+        rgba:[4]u8,
+        no_alpha:bool,
+        adj:Color_Adjustments,
+        want:[4]u8,
+        tol:int,
+    }
+    def:=COLOR_ADJUSTMENTS_DEFAULT
+    olive:=def;olive.brightness=0.3;olive.hue=350
+    ochre:=def;ochre.brightness=0.4;ochre.hue=330
+    bright_curve:=def;bright_curve.brightness=0.25;bright_curve.brightness_curve=0.5 // V=pow(0.5*0.25, 0.5)=sqrt(0.125)
+    desat:=def;desat.saturation=0
+    vib:=def;vib.vibrance=1
+    rgb_c:=def;rgb_c.rgb_curve=2
+    alpha_r:=def;alpha_r.min_alpha=0.25;alpha_r.max_alpha=0.75
+    chroma:=def;chroma.chroma_key=true;chroma.chroma_color={10,200,40,255};chroma.chroma_threshold=0.02
+
+    cases:=[?]Case{
+        // Bright green darkened and shifted -10 deg to dark olive.
+        {"brightness_and_hue_olive","TC_Default",true,{87,129,12,255},false,olive,{56,73,4,255},1},
+        // Bright yellow-green darkened and shifted -30 deg to warm ochre (R > G).
+        {"brightness_and_hue_ochre","TC_Default",true,{120,145,18,255},false,ochre,{95,87,8,255},1},
+        // Brightness applies before BrightnessCurve in linear data: pow(0.5 * 0.25, 0.5) ~= 0.3536 -> 90.
+        {"brightness_then_curve","TC_Masks",false,{128,128,128,255},false,bright_curve,{90,90,90,255},2},
+        // Saturation 0 turns color to linear grayscale at V = max(R, G, B).
+        {"saturation_zero","TC_Masks",false,{200,50,10,255},false,desat,{200,200,200,255},1},
+        // Vibrance boosts muted mid-saturation (R=200,G=100,B=100: S=0.5 -> S'=0.75 -> G'=B'=50).
+        {"vibrance","TC_Masks",false,{200,100,100,255},false,vib,{200,50,50,255},1},
+        // RGB curve squares linear channels: (128/255)^2 ~= 0.252 -> 64.
+        {"rgb_curve","TC_Masks",false,{128,255,0,255},false,rgb_c,{64,255,0,255},1},
+        // Alpha remap [0,1] -> [0.25,0.75]: 128/255 -> ~0.501 -> 128; 0 -> 64; tested with 0.
+        {"alpha_remap","TC_Masks",false,{100,100,100,0},false,alpha_r,{100,100,100,64},1},
+        // Chroma key zeroes matching pixel including alpha.
+        {"chroma_key","TC_Default",true,{10,200,40,255},false,chroma,{0,0,0,0},0},
+        // CompressionNoAlpha forces alpha to 255.
+        {"no_alpha","TC_Default",true,{90,120,30,17},true,def,{90,120,30,255},0},
+        // TC_Normalmap skips color adjustments (only green inversion from decode applies).
+        {"normal_map_skips_adjustments","TC_Normalmap",false,{128,60,255,255},false,olive,{128,195,255,255},0},
+    }
+
+    for c in cases {
+        bgra:=[]u8{c.rgba[2],c.rgba[1],c.rgba[0],c.rgba[3]}
+        has_adj:=!adjustments_is_default(c.adj)
+        bytes:=texture_package({width=1,height=1,format="TSF_BGRA8",compression="TSCF_None",settings=c.settings,srgb=c.srgb,pixels=bgra},c.no_alpha,has_adj,c.adj)
+        source,decoded,ok:=open_and_decode(t,bytes)
+        if !ok {continue}
+        input,err:=texture_build_input(&source,&decoded)
+        if testing.expect_value(t,err.code,unreal.Error_Code.None) {
+            got:=[4]u8{input.source.texels[0],input.source.texels[1],input.source.texels[2],input.source.texels[3]}
+            for ch in 0..<4 {
+                testing.expectf(t,abs(int(got[ch])-int(c.want[ch]))<=c.tol,"%s ch %d: got %v, want %v (+/-%d)",c.label,ch,got,c.want,c.tol)
+            }
+            // Round-trip through texture_pack / texture_made matches texture_build_input bit-for-bit.
+            p,_:=unreal.package_open(bytes)
+            packed,pack_err:=texture_pack(&p,&source,context.temp_allocator)
+            if testing.expect_value(t,pack_err.code,unreal.Error_Code.None) {
+                made,made_ok:=texture_made(packed,context.temp_allocator)
+                testing.expectf(t,made_ok && string(made.texels)==string(input.source.texels),"%s made round-trip",c.label)
+            }
+            unreal.package_destroy(&p)
+        }
+        build_input_destroy(&input)
+        decoded_destroy(&decoded)
+        texture_destroy(&source)
+    }
+
+    // Distinct adjustments produce distinct packed bytes; truncated or NaN packed data is refused.
+    bgra:=[]u8{12,129,87,255}
+    raw_bytes:=texture_package({width=1,height=1,format="TSF_BGRA8",compression="TSCF_None",settings="TC_Default",srgb=true,pixels=bgra})
+    adj_bytes:=texture_package({width=1,height=1,format="TSF_BGRA8",compression="TSCF_None",settings="TC_Default",srgb=true,pixels=bgra},false,true,olive)
+    p0,_:=unreal.package_open(raw_bytes);defer unreal.package_destroy(&p0)
+    p1,_:=unreal.package_open(adj_bytes);defer unreal.package_destroy(&p1)
+    s0,_:=texture_read(&p0,0);defer texture_destroy(&s0)
+    s1,_:=texture_read(&p1,0);defer texture_destroy(&s1)
+    pack0,_:=texture_pack(&p0,&s0,context.temp_allocator)
+    pack1,_:=texture_pack(&p1,&s1,context.temp_allocator)
+    testing.expect(t,string(pack0)!=string(pack1),"adjustments change the texture_pack cache key")
+    _,trunc_ok:=texture_made(pack1[:len(pack1)-10],context.temp_allocator)
+    testing.expect(t,!trunc_ok,"truncated packed adjustments are refused")
+    nan_pack:=make([]u8,len(pack1),context.temp_allocator)
+    copy(nan_pack,pack1)
+    adj_offset:=len(nan_pack)-len(bgra)-MADE_ADJUSTMENTS_BYTES
+    endian.put_u32(nan_pack[adj_offset:],.Little,0x7fc00000) // quiet NaN in brightness
+    _,nan_ok:=texture_made(nan_pack,context.temp_allocator)
+    testing.expect(t,!nan_ok,"NaN in packed adjustments is refused")
 }
