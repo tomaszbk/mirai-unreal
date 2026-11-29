@@ -186,8 +186,9 @@ the first of a scene, and the others are a warning.
   as a warning.
 - Without `bEnableVolumetricFog`, its inscattering luminance (`FogInscatteringLuminance`, or
   `FogInscatteringColor` in older packages) is the `glow`; under a `SkyAtmosphere` it also adds
-  the distant sky light (`unreal_scene.fog_sky`), `FogDensity` is converted in powers of two,
-  `StartDistance` becomes `start_distance` in metres (clamped to zero), and `color` stays black
+  the distant sky light (`unreal_scene.fog_sky`), `FogDensity` becomes the extinction its light
+  shows (`/ 10 * ln2 * ln2` per metre: its line integral carries ln 2 once more),
+  `FogHeightFalloff` the falloff in powers of e (`/ 10 * ln2`), `StartDistance` becomes `start_distance` in metres (clamped to zero), and `color` stays black
   with `anisotropy` 0, so neither the sky nor the lights of the scene scatter in it, as none
   reaches Unreal's height fog.
 - What Mirai does not draw is a warning: the distance where Unreal's volumetric fog ends and its
