@@ -1,6 +1,8 @@
 package material
 
+import "base:intrinsics"
 import "core:math"
+import "core:mem"
 import "mirai:std/jobs"
 import mm "mirai:std/math"
 
@@ -122,8 +124,9 @@ Channel_Encoding :: enum u8 {Linear,SRGB,Normal}
 // of its node over the coordinates of the map, at the size of the largest
 // texture it reads. With fit, color brighter than 1 (an emission) is divided
 // to fit, and scale is what it was divided by: the factor of the map takes it.
-// With a worker of a job system, its rows are evaluated on the jobs.
-image_bake :: proc(g:^Graph,image:Map_Image,encodings:[4]Channel_Encoding,textures:[]^Pixels,fit:bool,allocator:=context.allocator,worker:=jobs.Worker_Ref{}) -> (pixels:[]u8,width,height:int,scale:[4]f32) {
+// With a worker of a job system, its rows are evaluated on the jobs. ok is
+// false when the memory ran out, and then nothing is kept in allocator.
+image_bake :: proc(g:^Graph,image:Map_Image,encodings:[4]Channel_Encoding,textures:[]^Pixels,fit:bool,allocator:=context.allocator,worker:=jobs.Worker_Ref{}) -> (pixels:[]u8,width,height:int,scale:[4]f32,ok:bool) {
     roots:=image.channels
     order:=nodes_under(g,roots[:])
     width,height=1,1
@@ -136,13 +139,18 @@ image_bake :: proc(g:^Graph,image:Map_Image,encodings:[4]Channel_Encoding,textur
             height=max(height,textures[row].height)
         }
     }
-    plan:=bake_plan(g,roots,textures,width,height)
+    plan:=bake_plan(g,roots,textures,width,height) or_return
     plan.encodings,plan.scale=encodings,{1,1,1,1}
-    plan.pixels=make([]u8,width*height*4,allocator)
+    pixels_error,out_error:mem.Allocator_Error
+    if plan.pixels,pixels_error=make([]u8,width*height*4,allocator);pixels_error!=nil {return}
     // An emission is stored once its scale is known.
     plan.evaluate,plan.store=true,!fit || encodings[0]==.Normal
-    if !plan.store {plan.out=make([][4]f32,width*height,context.temp_allocator)}
-    bake_run(&plan,worker)
+    if !plan.store {plan.out,out_error=make([][4]f32,width*height,context.temp_allocator)}
+    if out_error==nil {bake_run(&plan,worker)}
+    if out_error!=nil || plan.failed {
+        delete(plan.pixels,allocator)
+        return
+    }
     if !plan.store {
         peak:[4]f32
         for texel in plan.out {for c in 0..<4 {peak[c]=max(peak[c],texel[c])}}
@@ -153,7 +161,7 @@ image_bake :: proc(g:^Graph,image:Map_Image,encodings:[4]Channel_Encoding,textur
         plan.evaluate,plan.store=false,true
         bake_run(&plan,worker)
     }
-    return plan.pixels,width,height,plan.scale
+    return plan.pixels,width,height,plan.scale,true
 }
 
 // Rows of an image a job evaluates at once.
@@ -188,24 +196,28 @@ Bake_Plan :: struct {
     evaluate,store:bool, // what a pass over the rows does: evaluate them into out or pixels, and store out into pixels
     out:[][4]f32,        // the image before it is stored; nil when it is stored as it is evaluated
     pixels:[]u8,
+    failed:bool,         // atomic: a pass could not have the memory of its rows
 }
 
 @(private="file")
-bake_plan :: proc(g:^Graph,roots:[4]u32,textures:[]^Pixels,width,height:int) -> (plan:Bake_Plan) {
+// ok is false when the memory ran out.
+bake_plan :: proc(g:^Graph,roots:[4]u32,textures:[]^Pixels,width,height:int) -> (plan:Bake_Plan,ok:bool) {
     plan={g=g,width=width,height=height,roots={-1,-1,-1,-1},root_values={1,1,1,1}}
-    read:=make([]bool,len(g.nodes),context.temp_allocator)
+    read,read_error:=make([]bool,len(g.nodes),context.temp_allocator)
+    if read_error!=nil {return}
     stack:=make([dynamic]u32,context.temp_allocator)
-    for r in roots {if r!=NONE {append(&stack,r)}}
+    for r in roots {if r!=NONE {if _,error:=append(&stack,r);error!=nil {return}}}
     for len(stack)>0 {
         n:=pop(&stack)
         if read[n] {continue}
         read[n]=true
         if g.nodes[n].op==.Sample {continue}
-        for arg in g.nodes[n].args {if arg!=NONE {append(&stack,arg)}}
+        for arg in g.nodes[n].args {if arg!=NONE {if _,error:=append(&stack,arg);error!=nil {return}}}
     }
     ZERO :: -1 // a constant c is -2-c until the steps are counted
-    step_of:=make([]int,len(g.nodes),context.temp_allocator)
-    values:=make([][4]f32,len(g.nodes),context.temp_allocator)
+    step_of,step_error:=make([]int,len(g.nodes),context.temp_allocator)
+    values,values_error:=make([][4]f32,len(g.nodes),context.temp_allocator)
+    if step_error!=nil || values_error!=nil {return}
     steps:=make([dynamic]Bake_Step,context.temp_allocator)
     constants:=make([dynamic][4]f32,context.temp_allocator)
     constant:Texel_Context
@@ -237,7 +249,7 @@ bake_plan :: proc(g:^Graph,roots:[4]u32,textures:[]^Pixels,width,height:int) -> 
                     s.rows[k]=step_of[arg]
                 } else {
                     s.rows[k]=-2-len(constants)
-                    append(&constants,values[arg])
+                    if _,error:=append(&constants,values[arg]);error!=nil {return}
                 }
             }
             if node.op==.Append {s.first=int(g.nodes[node.args[0]].width)}
@@ -246,7 +258,7 @@ bake_plan :: proc(g:^Graph,roots:[4]u32,textures:[]^Pixels,width,height:int) -> 
         s.generic=s.width>4 || s.first>4
         for i in 0..<4 {s.generic||=node.op==.Swizzle && node.swizzle[i]>3}
         step_of[n]=len(steps)
-        append(&steps,s)
+        if _,error:=append(&steps,s);error!=nil {return}
     }
     for &s in steps {
         for &r in s.rows {
@@ -258,7 +270,7 @@ bake_plan :: proc(g:^Graph,roots:[4]u32,textures:[]^Pixels,width,height:int) -> 
         if step_of[root]>=0 {plan.roots[c]=step_of[root]} else {plan.root_values[c]=values[root].x}
     }
     plan.steps,plan.constants=steps[:],constants[:]
-    return
+    return plan,true
 }
 
 @(private="file")
@@ -277,11 +289,16 @@ bake_rows :: proc(plan:^Bake_Plan,first,last:int,worker:int) {
     rows:[][4]f32
     texels:[][4]f32
     if plan.evaluate {
-        rows=make([][4]f32,(len(plan.steps)+1+len(plan.constants))*width,context.temp_allocator)
+        rows_error,texels_error:mem.Allocator_Error
+        rows,rows_error=make([][4]f32,(len(plan.steps)+1+len(plan.constants))*width,context.temp_allocator)
+        if plan.out==nil {texels,texels_error=make([][4]f32,width,context.temp_allocator)}
+        if rows_error!=nil || texels_error!=nil {
+            intrinsics.atomic_store(&plan.failed,true)
+            return
+        }
         for value,i in plan.constants {
             for &texel in rows[(len(plan.steps)+1+i)*width:][:width] {texel=value}
         }
-        if plan.out==nil {texels=make([][4]f32,width,context.temp_allocator)}
     }
     for y in first..<last {
         if plan.out!=nil {texels=plan.out[y*width:][:width]}

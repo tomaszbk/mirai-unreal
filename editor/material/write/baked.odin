@@ -120,7 +120,7 @@ bake_made :: proc(data:[]u8,allocator:mem.Allocator) -> (made:textures.Source,ok
         }
         for &v in node.value {v=transmute(f32)(get(data,&at) or_return)}
         node.index=get(data,&at) or_return
-        append(&g.nodes,node)
+        if _,error:=append(&g.nodes,node);error!=nil {return}
     }
     for channel in image.channels {if channel!=material.NONE && channel>=count {return}}
     sampled:=get(data,&at) or_return
@@ -146,7 +146,8 @@ bake_made :: proc(data:[]u8,allocator:mem.Allocator) -> (made:textures.Source,ok
         p=new(material.Pixels,context.temp_allocator)
         p^=pixels_of(&source,usage,context.temp_allocator)
     }
-    texels,width,height,_:=material.image_bake(&g,image,encodings,pixels,false,allocator)
+    texels,width,height,_,baked:=material.image_bake(&g,image,encodings,pixels,false,allocator)
+    if !baked {return}
     return textures.rgba8(texels,width,height),true
 }
 

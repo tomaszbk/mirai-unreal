@@ -183,8 +183,8 @@ Clip_Import :: struct {
 Context :: struct {
     d:^level.Document,           // the level and the packages of its archetypes
     lib:^material.Library,       // the packages of meshes, materials and textures, shared by the whole level
-    images:material_write.Builder, // the textures decoded for the materials of the level, while the memory is over MEMORY_FLOOR
-    built:material_write.Built_Textures, // the textures built for the packages of the level, while the memory is over MEMORY_FLOOR
+    images:material_write.Builder, // the textures decoded for the materials of the level, up to IMAGES_BUDGET
+    built:material_write.Built_Textures, // the textures built for the packages of the level, up to BUILT_BUDGET
     scene:^asset.Scene,          // that of c.section
     partition:level.Partition,
     sections:[]Section,          // the scene of the map, then one for each cell of the partition
@@ -373,9 +373,9 @@ document_import :: proc(d:^level.Document,source:string,size,hash:u64,options:im
     engine:=""
     for mount in mounts {if mount.package_prefix=="/Engine" {engine=mount.directory}}
     if engine=="" {warn(&c,"%s: %s",stem,unreal.ENGINE_UNSET)}
-    material_write.builder_init(&c.images,c.lib,c.report.allocator,&c.library_lock,MEMORY_FLOOR)
+    material_write.builder_init(&c.images,c.lib,c.report.allocator,&c.library_lock,IMAGES_BUDGET)
     defer material_write.builder_destroy(&c.images)
-    material_write.built_init(&c.built,options.worker.system.allocator if options.worker.system!=nil else runtime.heap_allocator())
+    material_write.built_init(&c.built,options.worker.system.allocator if options.worker.system!=nil else runtime.heap_allocator(),BUILT_BUDGET)
     defer material_write.built_destroy(&c.built)
     defer if c.decoder_ready {kraken.decoder_destroy(&c.decoder)}
     programs:=make(map[store.Hash]string,runtime.heap_allocator())
@@ -1099,15 +1099,17 @@ warnings_unique :: proc(report:^importer.Import_Report) {
 
 
 // Called between imports: when the memory left, less bytes, is under
-// MEMORY_FLOOR, the images of the level are let go, after the jobs that decode them, which
-// hold pointers into them; the next materials decode their textures again.
+// MEMORY_FLOOR, or the images of the level are over IMAGES_BUDGET, they are let go, after
+// the jobs that decode them, which hold pointers into them; the next materials decode their
+// textures again.
 @(private)
 images_trim :: proc(c:^Context,bytes:=0) {
-    if !memory_short(bytes) {return}
-    material_write.built_trim(&c.built)
+    short:=memory_short(bytes)
+    if short {material_write.built_trim(&c.built)}
     library_lock(c)
     defer library_unlock(c)
-    if material_write.builder_bytes(&c.images)==0 {return}
+    held:=material_write.builder_bytes(&c.images)
+    if held==0 || !short && held<=IMAGES_BUDGET {return}
     importer.zone(c.options,"level.images_trim")
     material_write.builder_settle(&c.images)
     material_write.builder_trim(&c.images)

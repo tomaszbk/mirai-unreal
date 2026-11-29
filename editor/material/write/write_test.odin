@@ -349,7 +349,7 @@ a_baked_map_is_made_from_its_recipe_with_the_texels_of_the_bake :: proc(t:^testi
     if !testing.expect(t,ok) {return}
     pixels:=make([]^material.Pixels,len(translated.graph.textures),context.temp_allocator)
     for &ref,i in translated.graph.textures {pixels[i]=source_pixels(&b,ref.path,nil)}
-    texels,width,height,_:=material.image_bake(&translated.graph,translated.images[.Metallic_Roughness],{},pixels,false,context.temp_allocator)
+    texels,width,height,_,_:=material.image_bake(&translated.graph,translated.images[.Metallic_Roughness],{},pixels,false,context.temp_allocator)
     testing.expect(t,made.width==width && made.height==height && string(made.texels)==string(texels),"the texels of the bake")
     _,refused:=bake_made(image.data[:len(image.data)-1],context.temp_allocator)
     testing.expect(t,!refused,"a recipe cut short is no recipe")
@@ -424,10 +424,10 @@ a_builder_shared_by_threads_decodes_each_texture_once_and_gives_the_images_of_on
     }
 }
 
-// A builder with a floor lets go of what it holds when the memory left is
-// under it and nobody is outside; one without, never.
+// A builder with a budget lets go of what it holds when it holds more and
+// nobody is outside; one without, never.
 @(test)
-a_builder_lets_go_of_its_images_under_its_floor_when_nobody_is_outside :: proc(t:^testing.T) {
+a_builder_lets_go_of_its_images_over_its_budget_when_nobody_is_outside :: proc(t:^testing.T) {
     lib:material.Library
     material.library_init(&lib,nil)
     defer material.library_destroy(&lib)
@@ -440,10 +440,10 @@ a_builder_lets_go_of_its_images_under_its_floor_when_nobody_is_outside :: proc(t
     translated,error:=material.translate(&lib,object)
     if !testing.expect_value(t,error.code,material.Error_Code.None) {return}
     defer material.translated_destroy(&translated)
-    for floor in ([2]f64{0,1}) {
+    for budget in ([2]int{0,1}) {
         lock:sync.Mutex
         b:Builder
-        builder_init(&b,&lib,context.allocator,&lock,floor)
+        builder_init(&b,&lib,context.allocator,&lock,budget)
         defer builder_destroy(&b)
         sync.mutex_lock(&lock)
         _=material_build(&b,&translated)
@@ -453,9 +453,194 @@ a_builder_lets_go_of_its_images_under_its_floor_when_nobody_is_outside :: proc(t
         testing.expect(t,len(b.sources)>0,"what users outside hold stays")
         b.outside=0
         builder_room(&b)
-        testing.expectf(t,(len(b.sources)==0)==(floor==1),"floor %v",floor)
+        testing.expectf(t,(len(b.sources)==0)==(budget==1),"budget %v",budget)
         sync.mutex_unlock(&lock)
     }
+}
+
+// M_<i> shows the texture T_<i>, for i under count.
+@(private="file")
+many_package :: proc(count:int) -> []u8 {
+    p:=fx.package_make()
+    for i in 0..<count {
+        m:=fx.export(&p,fx.class(&p,"/Script/Engine","Material"),0,fmt.tprintf("M_%d",i),nil)
+        albedo:=sample(&p,m,fmt.tprintf("T_%d",i),"")
+        w:=fx.writer(&p)
+        fx.input_put(&w,"BaseColor","ColorMaterialInput",{expression=albedo,mask=RGB})
+        p.exports[m-1].data=fx.finish(&w)
+    }
+    return fx.package_bytes(&p,"/Game/M/M_Many")
+}
+
+// A builder the materials of an import share holds at most its budget before
+// each material, however many textures the materials before it read; one
+// without a budget holds them all.
+@(test)
+a_builder_holds_its_budget_whatever_the_number_of_materials :: proc(t:^testing.T) {
+    COUNT :: 24
+    lib:material.Library
+    material.library_init(&lib,nil)
+    defer material.library_destroy(&lib)
+    material.library_add(&lib,"/Game/M/M_Many",many_package(COUNT))
+    for i in 0..<COUNT {
+        name:=fmt.tprintf("T_%d",i)
+        material.library_add(&lib,fmt.tprintf("/Game/T/%s",name),texture_bytes(name,"TC_Default",true))
+    }
+    translated:[COUNT]material.Translated_Material
+    for &tr,i in translated {
+        object,found:=material.object_find(&lib,fmt.tprintf("/Game/M/M_Many.M_%d",i))
+        if !testing.expect(t,found) {return}
+        error:material.Error
+        tr,error=material.translate(&lib,object)
+        if !testing.expect_value(t,error.code,material.Error_Code.None) {return}
+    }
+    defer for &tr in translated {material.translated_destroy(&tr)}
+    // What one material leaves in a builder: the textures are alike.
+    one:=0
+    {
+        b:Builder
+        builder_init(&b,&lib)
+        defer builder_destroy(&b)
+        _=material_build(&b,&translated[0])
+        one=builder_bytes(&b)
+    }
+    if !testing.expect(t,one>0) {return}
+    for budget in ([2]int{0,3*one}) {
+        b:Builder
+        builder_init(&b,&lib,context.allocator,nil,budget)
+        defer builder_destroy(&b)
+        most:=0
+        for &tr in translated {
+            builder_room(&b)
+            most=max(most,builder_bytes(&b))
+            m:=material_build(&b,&tr)
+            testing.expect(t,m.images[.Base_Color]!="","the material keeps its texture")
+        }
+        held:=builder_bytes(&b)
+        if budget==0 {
+            testing.expect_value(t,held,COUNT*one)
+        } else {
+            testing.expectf(t,most<=budget && held<=budget+one,"budget %d: %d held before a material, %d at the end",budget,most,held)
+        }
+    }
+}
+
+// The table of the textures an import built holds at most its budget, the
+// last texture kept among them; one without a budget holds every one.
+@(test)
+an_import_keeps_the_textures_it_built_within_its_budget :: proc(t:^testing.T) {
+    COUNT :: 6
+    options:importer.Import_Options
+    options.textures=.Uncompressed
+    models:[COUNT]importer.Imported_Model
+    for &m,i in models {
+        texels:=make([]u8,16*16*4,context.temp_allocator)
+        for &v,j in texels {v=u8(j*7+i*31)}
+        m.images=slice.clone([]importer.Imported_Image{{name=fmt.tprintf("T_%d",i),made=textures.rgba8(texels,16,16),srgb=true}},context.temp_allocator)
+        importer.model_cook(&m,options)
+        if !testing.expect(t,m.images[0].cooked!=nil && m.images[0].cooked.error==.None) {return}
+    }
+    defer for &m in models {importer.model_cooked_destroy(&m)}
+    one:=0
+    for level in models[0].images[0].cooked.built.mips {one+=len(level)}
+    for budget in ([2]int{0,2*one}) {
+        once:Built_Textures
+        built_init(&once,context.allocator,budget)
+        defer built_destroy(&once)
+        for &m,i in models {
+            built_keep(&once,&m,options)
+            if budget==0 {
+                testing.expect_value(t,len(once.by_key),i+1)
+            } else {
+                testing.expectf(t,once.bytes<=budget && len(once.by_key)>=1,"%d bytes held of %d",once.bytes,budget)
+            }
+        }
+        // The last one kept is taken by the next model that has it.
+        again:=importer.Imported_Model{images=slice.clone(models[COUNT-1].images,context.temp_allocator)}
+        again.images[0].cooked=nil
+        built_take(&once,&again,options)
+        testing.expect(t,again.images[0].cooked!=nil,"the last texture kept is a copy")
+        importer.model_cooked_destroy(&again)
+    }
+}
+
+// Gives what parent gives for the first left allocations, and then nothing.
+@(private="file")
+Failing :: struct {left:int,parent:mem.Allocator}
+
+@(private="file")
+failing_proc :: proc(data:rawptr,mode:mem.Allocator_Mode,size,alignment:int,old_memory:rawptr,old_size:int,loc:=#caller_location) -> ([]byte,mem.Allocator_Error) {
+    f:=(^Failing)(data)
+    #partial switch mode {
+    case .Alloc,.Alloc_Non_Zeroed,.Resize,.Resize_Non_Zeroed:
+        if f.left<=0 {return nil,.Out_Of_Memory}
+        f.left-=1
+    }
+    return f.parent.procedure(f.parent.data,mode,size,alignment,old_memory,old_size,loc)
+}
+
+// However early the memory runs out, materials_write fails saying so, the
+// materials named when it is what it makes itself, instead of reading past
+// what it could not make; with enough, it writes them.
+@(test)
+materials_write_out_of_memory_is_an_error_that_names_the_material :: proc(t:^testing.T) {
+    folder:=temp_folder("short")
+    defer os.remove_all(folder)
+    m:=project.manifest_default("Materials")
+    project.manifest_write(project.path(folder,project.PROJECT_FILE,allocator=context.temp_allocator),&m)
+    os.make_directory_all(fmt.tprintf("%s/assets",folder))
+    source,_:=filepath.join({folder,"assets","M_Materials.uasset"},context.temp_allocator)
+    bytes:=materials_package()
+    testing.expect_value(t,serial.file_write_atomic(source,bytes),serial.File_Error.None)
+    lib:material.Library
+    material.library_init(&lib,nil)
+    defer material.library_destroy(&lib)
+    material.library_add(&lib,"/Game/M/M_Materials",bytes)
+    material.library_add(&lib,"/Game/T/T_Albedo",texture_bytes("T_Albedo","TC_Default",true))
+    material.library_add(&lib,"/Game/T/T_Mask",texture_bytes("T_Mask","TC_Masks",false))
+    material.library_add(&lib,"/Game/T/T_Normal",texture_bytes("T_Normal","TC_Normalmap",false))
+    translated:[2]material.Translated_Material
+    for name,i in ([2]string{"M_Still","M_Flow"}) {
+        object,found:=material.object_find(&lib,strings.concatenate({"/Game/M/M_Materials.",name},context.temp_allocator))
+        if !testing.expect(t,found) {return}
+        error:material.Error
+        translated[i],error=material.translate(&lib,object)
+        if !testing.expect_value(t,error.code,material.Error_Code.None) {return}
+    }
+    defer for &tr in translated {material.translated_destroy(&tr)}
+    // The builder of a level is shared and has its own memory.
+    b:Builder
+    builder_init(&b,&lib)
+    defer builder_destroy(&b)
+    s,opened:=store.open(fmt.tprintf("%s/.mirai/store",folder))
+    if !testing.expect_value(t,opened,store.Error.None) {return}
+    defer store.close(&s)
+    written:=false
+    for allowed in ([?]int{0,1,2,3,4,6,8,12,16,1<<30}) {
+        o:importer.Outputs
+        begun:=importer.outputs_begin(&o,source,"",u64(len(bytes)),base.hash64(bytes),importer.import_version(1),{root=folder,store=&s,documents=fmt.tprintf("%s/assets",folder)})
+        if !testing.expect_value(t,begun.code,importer.Error_Code.None) {return}
+        failing:=Failing{left=allowed,parent=context.allocator}
+        report:importer.Import_Report
+        error:importer.Error
+        {
+            context.allocator={failing_proc,&failing}
+            report,error=materials_write(&lib,translated[:],&o,"",allocator=context.temp_allocator,shared=&b)
+        }
+        if error.code!=.None {
+            said:=strings.to_lower(error.message,context.temp_allocator)
+            testing.expectf(t,error.code==.Write && (strings.contains(said,"out of memory") || strings.contains(said,"out_of_memory")),"%d allocations: %s",allowed,error.message)
+            testing.expectf(t,allowed>0 || strings.contains(error.message,"M_Still"),"what it could not make names the material: %s",error.message)
+            _,_=importer.outputs_end(&o,true)
+            continue
+        }
+        testing.expectf(t,len(report.material_ids)==2,"%d allocations: %v",allowed,report.material_ids)
+        ended,end_error:=importer.outputs_end(&o,false)
+        testing.expect_value(t,end_error.code,importer.Error_Code.None)
+        importer.report_destroy(&ended)
+        written=allowed==1<<30
+    }
+    testing.expect(t,written,"with enough memory the materials are written")
 }
 
 // An image built for one model is a copy for the next model that has it,

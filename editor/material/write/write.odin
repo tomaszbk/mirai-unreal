@@ -81,9 +81,10 @@ Source_Texture :: struct {
 // texture another one decodes waits for it: each texture is decoded once,
 // and the textures of different materials at once.
 //
-// With a floor, a user about to build materials lets go of everything the
-// builder holds when the memory of the machine left is under it and nobody
-// is outside (builder_room): the textures are decoded again when asked.
+// With a budget, a user about to build materials lets go of everything the
+// builder holds when it holds more and nobody is outside (builder_room):
+// the textures are decoded again when asked. What an import holds then
+// follows the materials it builds next, not the number it built.
 Builder :: struct {
     lib:^material.Library,
     images:[dynamic]Built_Image,
@@ -94,7 +95,7 @@ Builder :: struct {
     allocator:mem.Allocator, // of arena
     arena:mem.Dynamic_Arena,
     parent:mem.Allocator,
-    floor:f64,             // the share of the memory of the machine its users leave free; 0 for none
+    budget:int,            // bytes of textures and images (builder_bytes) its users let it keep between materials; 0 for no bound
     lock:^sync.Mutex,      // held by its users; nil for a builder of one user, which decodes holding nothing
     outside:int,           // users that let go of the lock inside the builder, decoding or waiting: nothing of it may be let go
     decoded:sync.Cond,     // a texture stopped being pending, or a user came back from outside
@@ -102,8 +103,8 @@ Builder :: struct {
 }
 
 // The builder must not move once made: its allocator points into it.
-builder_init :: proc(b:^Builder,lib:^material.Library,allocator:=context.allocator,lock:^sync.Mutex=nil,floor:=0.0) {
-    b^={lib=lib,parent=allocator,lock=lock,floor=floor}
+builder_init :: proc(b:^Builder,lib:^material.Library,allocator:=context.allocator,lock:^sync.Mutex=nil,budget:=0) {
+    b^={lib=lib,parent=allocator,lock=lock,budget=budget}
     mem.dynamic_arena_init(&b.arena,allocator,allocator,block_size=1<<20,out_band_size=1<<20)
     b.allocator=base.dynamic_arena_allocator(&b.arena)
     b.images.allocator=b.allocator
@@ -121,18 +122,16 @@ builder_destroy :: proc(b:^Builder) {
 // Lets go of everything the builder holds. Nobody may be outside, nor hold
 // anything of it.
 builder_trim :: proc(b:^Builder) {
-    lib,parent,lock,floor:=b.lib,b.parent,b.lock,b.floor
+    lib,parent,lock,budget:=b.lib,b.parent,b.lock,b.budget
     builder_destroy(b)
-    builder_init(b,lib,parent,lock,floor)
+    builder_init(b,lib,parent,lock,budget)
 }
 
 // Called holding the lock before building materials, holding nothing of the
-// builder: under the floor, it lets go of what it holds, unless a user is
+// builder: over its budget, it lets go of what it holds, unless a user is
 // outside.
 builder_room :: proc(b:^Builder) {
-    if b.floor<=0 || b.outside>0 || len(b.sources)==0 && len(b.images)==0 {return}
-    total,available,known:=base.memory_stats()
-    if !known || f64(available)>=f64(total)*b.floor {return}
+    if b.budget<=0 || b.outside>0 || builder_bytes(b)<=b.budget {return}
     jobs.worker_zone(b.lib.worker,"unreal.images.trim")
     builder_trim(b)
 }
@@ -203,12 +202,9 @@ source_decoded :: proc(b:^Builder,path:string,source:^Source_Texture,decoder:^kr
     jobs.worker_zone(worker,"unreal.texture")
     decoder:=decoder
     apart:=b.lock!=nil && decoder!=nil && !b.settling
-    // Under the floor, users decode one after the other, holding the lock: what decoding takes
+    // Past the budget, users decode one after the other, holding the lock: what decoding takes
     // (the payload, its pixels and those of the image, reckoned as four times the payload) adds up once.
-    if apart && b.floor>0 {
-        total,available,known:=base.memory_stats()
-        apart=!known || f64(available-4*i64(len(source.data)))>=f64(total)*b.floor
-    }
+    if apart && b.budget>0 {apart=builder_bytes(b)+4*len(source.data)<=b.budget}
     if decoder==nil {
         decoder_ok:bool
         decoder,decoder_ok=material.library_decoder(b.lib)
@@ -380,7 +376,11 @@ image_build :: proc(b:^Builder,t:^material.Translated_Material,image:material.Ma
         if fit {
             pixels:=make([]^material.Pixels,len(g.textures),context.temp_allocator)
             for &ref,i in g.textures {pixels[i]=source_pixels(b,ref.path,decoder)}
-            data,width,height,fitted:=material.image_bake(g,image,encodings,pixels,true,b.allocator,b.lib.worker)
+            data,width,height,fitted,baked:=material.image_bake(g,image,encodings,pixels,true,b.allocator,b.lib.worker)
+            if !baked {
+                warn(b,"material %s: its %s map could not be baked: out of memory",t.name,label)
+                return "",name,scale
+            }
             done.scale=fitted
             done.key=fmt.aprintf("baked:%016x:%dx%d:%s",base.hash64(data),width,height,label,allocator=b.allocator)
             done.key=image_add(b,{key=done.key,name=name,made=textures.rgba8(data,width,height),srgb=color})
@@ -447,17 +447,20 @@ material_cutoff :: proc(m:^Built_Material,kind:asset.Material_Map_Kind) -> f32 {
 // "" is the image's own. cutoff, when not negative, is the alpha cutoff the
 // image takes.
 @(private)
-row_of :: proc(b:^Builder,images:^[dynamic]importer.Imported_Image,rows_of:^map[string]int,key,name:string,cutoff:f32) -> int {
-    if key=="" {return -1}
-    row,seen:=rows_of[key]
-    if !seen {
-        image:=b.images[b.keys[key]]
-        append(images,importer.Imported_Image{name=name!=""?name:image.name,data=image.data,make=image.make,made=image.made,srgb=image.srgb,normal_map=image.normal_map,keep_precision=image.keep_precision})
+row_of :: proc(b:^Builder,images:^[dynamic]importer.Imported_Image,rows_of:^map[string]int,key,name:string,cutoff:f32) -> (row:int,ok:bool) {
+    if key=="" {return -1,true}
+    seen:bool
+    if row,seen=rows_of[key];!seen {
+        // A key the builder does not hold is one it could not keep.
+        at,held:=b.keys[key]
+        if !held || at<0 || at>=len(b.images) {return -1,false}
+        image:=b.images[at]
+        if _,error:=append(images,importer.Imported_Image{name=name!=""?name:image.name,data=image.data,make=image.make,made=image.made,srgb=image.srgb,normal_map=image.normal_map,keep_precision=image.keep_precision});error!=nil {return -1,false}
         row=len(images)-1
-        rows_of[key]=row
+        if _,error:=map_insert(rows_of,key,row);error!=nil {return -1,false}
     }
     if cutoff>=0 {images[row].alpha_cutoff=cutoff}
-    return row
+    return row,true
 }
 
 // Builds ahead the textures of the images of m that built does not hold, as
@@ -466,8 +469,9 @@ row_of :: proc(b:^Builder,images:^[dynamic]importer.Imported_Image,rows_of:^map[
 material_cook :: proc(b:^Builder,m:^Built_Material,built:^Built_Textures,options:importer.Import_Options) {
     images:=make([dynamic]importer.Imported_Image,context.temp_allocator)
     rows_of:=make(map[string]int,context.temp_allocator)
-    for key,kind in m.images {row_of(b,&images,&rows_of,key,m.image_names[kind],material_cutoff(m,kind))}
-    for key in m.parameter_images {row_of(b,&images,&rows_of,key,"",-1)}
+    // Building ahead is a saving: what does not fit is built when written.
+    for key,kind in m.images {if _,ok:=row_of(b,&images,&rows_of,key,m.image_names[kind],material_cutoff(m,kind));!ok {return}}
+    for key in m.parameter_images {if _,ok:=row_of(b,&images,&rows_of,key,"",-1);!ok {return}}
     if len(images)==0 {return}
     model:=importer.Imported_Model{images=images[:]}
     worker:=b.lib.worker
@@ -504,6 +508,15 @@ program_store :: proc(
     if error.code!=.None {return error}
     base.text_set(info.program[:],asset.generated_program_id(address,context.temp_allocator))
     return {}
+}
+
+// The error of materials_write when memory runs out, naming the first of
+// translated as the import names it (prefix and name).
+@(private)
+materials_short :: proc(translated:[]material.Translated_Material,prefix:string) -> importer.Error {
+    name:=translated[0].name if len(translated)>0 else ""
+    others:=fmt.tprintf(" and %d more",len(translated)-1) if len(translated)>1 else ""
+    return importer.error_make(.Write,"material %s%s%s: out of memory",prefix,name,others)
 }
 
 // The memory a builder holds in textures and images, in bytes.
@@ -618,15 +631,17 @@ image_output :: proc(outputs:^importer.Outputs,model:^importer.Imported_Model,im
 // them. shared, a builder over lib, keeps the textures it decodes for the
 // next; lock, when given, is held while lib and the builder are used. With
 // once, the textures are built ahead, each once for the import. The
-// report gives the ids by row, in allocator.
+// report gives the ids by row, in allocator; the scratch of the call is over
+// the context allocator, which takes it back when the call returns.
+// Running out of memory is an error that names the materials.
 materials_write :: proc(
     lib:^material.Library,translated:[]material.Translated_Material,outputs:^importer.Outputs,
     prefix:string,options:importer.Import_Options={},allocator:=context.allocator,
     shared:^Builder=nil,lock:^sync.Mutex=nil,decoder:^kraken.Decoder=nil,once:^Built_Textures=nil,
 ) -> (report:importer.Import_Report,error:importer.Error) {
     arena:mem.Dynamic_Arena
-    mem.dynamic_arena_init(&arena,allocator,allocator,block_size=1<<20,out_band_size=1<<20)
-    defer mem.dynamic_arena_destroy(&arena)
+    mem.dynamic_arena_init(&arena,context.allocator,context.allocator,block_size=1<<20,out_band_size=1<<20)
+    defer base.dynamic_arena_destroy(&arena)
     scratch:=base.dynamic_arena_allocator(&arena)
     own:Builder
     b:=shared
@@ -637,7 +652,8 @@ materials_write :: proc(
     defer if b==&own {builder_destroy(&own)}
 
     model:importer.Imported_Model
-    built:=make([]Built_Material,len(translated),scratch)
+    built,built_error:=make([]Built_Material,len(translated),scratch)
+    if built_error!=nil {return {},materials_short(translated,prefix)}
     // The images of the builder stay where they are while the materials are written.
     if lock!=nil {sync.mutex_lock(lock)}
     lib.worker=options.worker
@@ -655,12 +671,17 @@ materials_write :: proc(
     // The images these materials name: a shared builder holds those of others too.
     images:=make([dynamic]importer.Imported_Image,scratch)
     rows_of:=make(map[string]int,scratch)
-    materials:=make([]importer.Imported_Material,len(built),scratch)
+    materials,materials_error:=make([]importer.Imported_Material,len(built),scratch)
+    if materials_error!=nil {return {},materials_short(translated,prefix)}
     for &m,i in built {
         rows:[asset.Material_Map_Kind]int
-        for key,kind in m.images {rows[kind]=row_of(b,&images,&rows_of,key,m.image_names[kind],material_cutoff(&m,kind))}
-        parameter_images:=make([]int,len(m.parameter_images),scratch)
-        for key,j in m.parameter_images {parameter_images[j]=row_of(b,&images,&rows_of,key,"",-1)}
+        ok:=true
+        for key,kind in m.images {rows[kind],ok=row_of(b,&images,&rows_of,key,m.image_names[kind],material_cutoff(&m,kind));if !ok {break}}
+        parameter_images,parameter_error:=make([]int,len(m.parameter_images),scratch)
+        if !ok || parameter_error!=nil {return {},materials_short(translated[i:i+1],prefix)}
+        for key,j in m.parameter_images {
+            if parameter_images[j],ok=row_of(b,&images,&rows_of,key,"",-1);!ok {return {},materials_short(translated[i:i+1],prefix)}
+        }
         materials[i]={name=m.name,info=m.info,images=rows,parameters=m.parameters,parameter_images=parameter_images}
     }
     model.images=images[:]

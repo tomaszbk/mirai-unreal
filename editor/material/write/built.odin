@@ -10,19 +10,23 @@ import "mirai:std/base"
 // The textures an import built, each once: the same image built with the
 // same options for another model (the materials of a level are imported
 // with each package that shows them) is a copy of the first, which any
-// thread takes or keeps holding the lock of the table.
+// thread takes or keeps holding the lock of the table. With a budget, one
+// that would take the table past it lets go of those it holds first: what it
+// holds follows the packages written next, not the number written.
 Built_Textures :: struct {
     lock:sync.Mutex,
     by_key:map[Built_Key]^importer.Cooked_Texture,
     allocator:mem.Allocator, // of the table and its copies; any thread can call it
+    budget:int,              // bytes of the mips of its copies it holds at most; 0 for no bound
+    bytes:int,               // of the mips of the copies it holds
 }
 
 // What a texture is built from, as importer.Cooked_Texture holds it.
 @(private)
 Built_Key :: struct {size,hash,settings:u64}
 
-built_init :: proc(t:^Built_Textures,allocator:mem.Allocator) {
-    t^={allocator=allocator}
+built_init :: proc(t:^Built_Textures,allocator:mem.Allocator,budget:=0) {
+    t^={allocator=allocator,budget=budget}
     t.by_key.allocator=allocator
 }
 
@@ -36,11 +40,18 @@ built_destroy :: proc(t:^Built_Textures) {
 built_trim :: proc(t:^Built_Textures) {
     sync.mutex_lock(&t.lock)
     defer sync.mutex_unlock(&t.lock)
+    built_clear(t)
+}
+
+// Lets go of the textures the table holds; its lock is held.
+@(private)
+built_clear :: proc(t:^Built_Textures) {
     for _,cooked in t.by_key {
         importer.cooked_texture_destroy(cooked)
         free(cooked,t.allocator)
     }
     clear(&t.by_key)
+    t.bytes=0
 }
 
 // Builds what model holds (importer.model_cook): of its textures, those the
@@ -84,6 +95,9 @@ built_keep :: proc(t:^Built_Textures,model:^importer.Imported_Model,options:impo
         key:=Built_Key{image.cooked.size,image.cooked.hash,textures.settings_hash(importer.image_build_options(image,settings))}
         // Built Fast, it holds what the final texture is built with.
         if image.cooked.settings!=key.settings && image.cooked.final.settings!=key.settings {continue}
+        bytes:=0
+        for level in image.cooked.built.mips {bytes+=len(level)}
+        if t.budget>0 && bytes>t.budget {continue}
         sync.mutex_lock(&t.lock)
         _,held:=t.by_key[key]
         sync.mutex_unlock(&t.lock)
@@ -97,7 +111,12 @@ built_keep :: proc(t:^Built_Textures,model:^importer.Imported_Model,options:impo
         sync.mutex_lock(&t.lock)
         _,held=t.by_key[key]
         kept:=false
-        if !held {_,kept_error:=map_insert(&t.by_key,key,cooked);kept=kept_error==nil}
+        if !held {
+            if t.budget>0 && t.bytes+bytes>t.budget {built_clear(t)}
+            _,kept_error:=map_insert(&t.by_key,key,cooked)
+            kept=kept_error==nil
+            if kept {t.bytes+=bytes}
+        }
         sync.mutex_unlock(&t.lock)
         if !kept {
             importer.cooked_texture_destroy(cooked)

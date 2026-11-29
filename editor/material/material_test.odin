@@ -858,7 +858,7 @@ images_are_baked_texel_by_texel_from_the_graph :: proc(t:^testing.T) {
     image.channels[1]=rough
     image.channels[2]=scalar(&g,0.5)
     sources:=[]^Pixels{&pixels}
-    data,width,height,_:=image_bake(&g,image,{},sources,false,context.temp_allocator)
+    data,width,height,_,_:=image_bake(&g,image,{},sources,false,context.temp_allocator)
     testing.expect(t,width==2 && height==1)
     // Texel centers read between the two texels, wrapping.
     testing.expect_value(t,data[1],u8(math.round(f32(0.75*255))))
@@ -871,11 +871,11 @@ images_are_baked_texel_by_texel_from_the_graph :: proc(t:^testing.T) {
     image.channels[0]=tinted
     image.channels[3]=binary(&g,.Add,component(&g,s,2),component(&g,s,0))
     sources[0]=&large
-    alone,_,_,_:=image_bake(&g,image,{.SRGB,.Linear,.Linear,.Linear},sources,true,context.temp_allocator)
+    alone,_,_,_,_:=image_bake(&g,image,{.SRGB,.Linear,.Linear,.Linear},sources,true,context.temp_allocator)
     js:jobs.Job_System
     if !testing.expect(t,jobs.system_init(&js,{threads=3})) {return}
     defer jobs.system_destroy(&js)
-    shared,_,_,_:=image_bake(&g,image,{.SRGB,.Linear,.Linear,.Linear},sources,true,context.temp_allocator,{system=&js})
+    shared,_,_,_,_:=image_bake(&g,image,{.SRGB,.Linear,.Linear,.Linear},sources,true,context.temp_allocator,{system=&js})
     testing.expect(t,slice.equal(alone,shared))
 }
 

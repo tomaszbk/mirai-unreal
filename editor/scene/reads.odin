@@ -44,6 +44,11 @@ import "mirai:std/jobs"
 // The share of the memory of the machine a level import leaves free: reading
 // ahead waits for it, and the images of the level are let go (images_trim).
 MEMORY_FLOOR :: 0.15
+// Bytes of the textures decoded for the materials of a level (builder_bytes) and of the
+// textures built for its packages that its import keeps for the next ones: what it holds
+// follows the packages it writes next, not the number it wrote.
+IMAGES_BUDGET :: 2<<30
+BUILT_BUDGET :: 1<<30
 READ_COST :: 34 // a 69 MB StaticMesh of Nanite (Jungle_HollowTree1) reads and builds within 2.3 GB
 
 // Passed: started, and the translation asked for a later package first.
