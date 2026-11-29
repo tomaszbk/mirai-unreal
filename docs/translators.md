@@ -187,12 +187,12 @@ the first of a scene, and the others are a warning.
 - Without `bEnableVolumetricFog`, its inscattering luminance (`FogInscatteringLuminance`, or
   `FogInscatteringColor` in older packages) is the `glow`; under a `SkyAtmosphere` it also adds
   the distant sky light (`unreal_scene.fog_sky`), `FogDensity` is converted in powers of two,
-  `StartDistance` becomes `start_distance` in metres (clamped to zero), and
-  the sun lobe (`DirectionalInscatteringLuminance` + `DirectionalInscatteringExponent`) maps to
-  shadowed sun scattering via `lobe_scatter`.
+  `StartDistance` becomes `start_distance` in metres (clamped to zero), and `color` stays black
+  with `anisotropy` 0, so neither the sky nor the lights of the scene scatter in it, as none
+  reaches Unreal's height fog.
 - What Mirai does not draw is a warning: the distance where Unreal's volumetric fog ends and its
-  height-fog fallback starts; for non-volumetric height fog, that Mirai's scattered sun is
-  shadowed, starts at the eye and also scatters the light around by its `color`; its cubemap
+  height-fog fallback starts; for non-volumetric height fog, the lobe Unreal adds around its sun
+  (`DirectionalInscatteringLuminance` + `DirectionalInscatteringExponent`), left out; its cubemap
   colors and what else depends on the eye (`EndDistance`, `FogCutoffDistance`, `FogMaxOpacity`).
 
 ## Lens (`unreal_lens`)
@@ -247,7 +247,9 @@ which uses `shaders/unreal_noise.slang`.
   takes `UNENDING_SECONDS` and the effect keeps room for every birth of its cycle (a cycle that
   repeats is a warning). Each step Unreal starts a particle again from the size and color it was
   born with and runs its modules in order: a color over life replaces the start color, and the
-  color and size scales multiply, at the keys of all. What an effect cannot hold (a delay or
+  color and size scales multiply, at the keys of all. A sprite takes the height of its `StartSize`
+  only with a `PSA_Rectangle` or `PSA_Velocity` `ScreenAlignment`; Unreal draws the others square,
+  and so does the effect. What an effect cannot hold (a delay or
   origin, a duration range, a rate that changes along the cycle, sub-images at random or held on
   the first, a cone along another axis, an orbit) is a warning that names the module.
 - **Niagara** (`unreal_niagara.odin`). What the editor stores of the modules' inputs
@@ -357,8 +359,7 @@ the area the Blueprint simulates; at 1, those of the mesh. `PressureDivergenceBu
   curve, for each forward axis) and `the_spline_meshes_of_an_unreal_level_bend_their_meshes`.
 - Tests of `plugins/unreal_fog/editor`:
   `the_height_fog_of_an_unreal_level_fills_its_box_with_its_density_and_glow`,
-  `under_a_sky_atmosphere_the_height_fog_glows_with_the_light_of_its_sky` and
-  `the_lobe_around_the_sun_is_the_sun_the_fog_scatters`.
+  `under_a_sky_atmosphere_the_height_fog_glows_with_the_light_of_its_sky`.
 - Tests of `plugins/unreal_lens/editor`:
   `the_bloom_and_vignette_of_an_unreal_post_process_volume_are_a_lens_volume`; the importer's
   part and the warning without the bridge,
@@ -375,9 +376,10 @@ the area the Blueprint simulates; at 1, those of the mesh. `PressureDivergenceBu
   in `.mirai/tmp/vfx-vm-test` for `mirai shaders check <program> --project demo`), the Niagara
   translation (`niagara_test.odin`: `niagara_data_interfaces_are_named_as_their_hlsl_calls_them`)
   and a Cascade system of a level against what Unreal evaluates
-  (`a_cascade_system_gives_its_effect_what_unreal_evaluates` and
-  `a_cascade_particle_without_an_end_lives_on`, `unreal_cascade_test.odin`). The
-  warning that names the plugin of a class without it:
+  (`a_cascade_system_gives_its_effect_what_unreal_evaluates`,
+  `a_cascade_particle_without_an_end_lives_on` and
+  `a_cascade_sprite_is_square_unless_its_alignment_gives_it_a_height`, `unreal_cascade_test.odin`).
+  The warning that names the plugin of a class without it:
   `a_translator_of_a_plugin_takes_the_actors_of_its_class_and_places_its_assets` of `editor/scene`.
 - Tests of `plugins/unreal_fluids/editor`: a FluidNinja output material reads the fluid by UV.
 - The translators run in full in an editor session: import a corpus map with the bridge plugins it

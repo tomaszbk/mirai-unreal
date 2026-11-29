@@ -85,6 +85,31 @@ a_cascade_particle_without_an_end_lives_on :: proc(t:^testing.T) {
     }
 }
 
+// Unreal draws the sprites of a square ScreenAlignment as tall as they are
+// wide, whatever the height of their StartSize: their effect keeps a square
+// scale. A rectangle or one along the velocity takes the height it is given.
+@(test)
+a_cascade_sprite_is_square_unless_its_alignment_gives_it_a_height :: proc(t:^testing.T) {
+    cases:=[?]struct{alignment:string,render:effect.Particle_Render,scale:[3]f32}{
+        {"",.Billboard,{}},
+        {"PSA_Square",.Billboard,{}},
+        {"PSA_FacingCameraPosition",.Billboard,{}},
+        {"PSA_FacingCameraDistanceBlend",.Billboard,{}},
+        {"PSA_Rectangle",.Billboard,{1,0.1,1}},
+        {"PSA_Velocity",.Velocity,{1,0.1,1}},
+    }
+    for c in cases {
+        top:=cascade_top(fmt.tprintf("align%s",c.alignment))
+        defer os.remove_all(top)
+        report,_,info,ok:=cascade_import(t,top,{1},{alignment=c.alignment,size={20,2,20}})
+        if !ok {continue}
+        defer unreal_scene.level_report_destroy(&report)
+        near:=abs(info.size[0]-0.2)<1e-5 && abs(info.size[1]-0.2)<1e-5
+        for i in 0..<3 {near&&=abs(info.scale[i]-c.scale[i])<1e-5}
+        testing.expectf(t,info.render==c.render && near,"%s: %v %v %v",c.alignment,info.render,info.size,info.scale)
+    }
+}
+
 // A Cascade material that refracts distorts by how far its refraction is
 // above one, and the motion vectors its parameters give move the frames of a
 // flipbook whose sub-images blend, written as a .tex of two linear channels
@@ -128,9 +153,11 @@ a_cascade_material_distorts_and_moves_its_frames :: proc(t:^testing.T) {
 }
 
 // What a Cascade system of a test draws with: its material (look_material,
-// refracting and with motion vectors) and how its sub-images follow each other.
+// refracting and with motion vectors), how its sub-images follow each other,
+// its ScreenAlignment (none: Unreal's default) and its StartSize in
+// centimetres (none: 20 on every axis).
 @(private="file")
-Cascade_Look :: struct {material:bool,interpolation:string}
+Cascade_Look :: struct {material:bool,interpolation:string,alignment:string,size:[3]f32}
 
 // A folder of its own for the project of a test.
 @(private="file")
@@ -229,6 +256,7 @@ cascade_fixture :: proc(lifetime:[]f32,look:Cascade_Look) -> []u8 {
     fixture.int_property(&required,&w,"SubImages_Horizontal",2)
     fixture.int_property(&required,&w,"SubImages_Vertical",2)
     fixture.enum_property(&required,&w,"InterpolationMethod","EParticleSubUVInterpMethod",look.interpolation if look.interpolation!="" else "PSUVIM_Linear")
+    if look.alignment!="" {fixture.enum_property(&required,&w,"ScreenAlignment","EParticleScreenAlignment",look.alignment)}
     if look.material {fixture.object_property(&required,&w,"Material",fixture.package_object(&w,"/Game/FX/M_Smoke","/Script/Engine","Material","M_Smoke"))}
     required_ref:=end(&w,fixture.engine_class(&w,"ParticleModuleRequired"),system,"ParticleModuleRequired_0",&required)
     spawn:=fixture.bytes_make()
@@ -251,7 +279,8 @@ cascade_fixture :: proc(lifetime:[]f32,look:Cascade_Look) -> []u8 {
         module(&w,&modules,system,"ParticleModuleLifetime",&lives)
     }
     size:=fixture.bytes_make()
-    vector(&w,&size,"StartSize",20,20,20)
+    start:=look.size if look.size!={} else {20,20,20}
+    vector(&w,&size,"StartSize",start.x,start.y,start.z)
     module(&w,&modules,system,"ParticleModuleSize",&size)
     scale:=fixture.bytes_make()
     vector(&w,&scale,"ColorScaleOverLife",0.5,0.5,0.5)

@@ -79,6 +79,7 @@ Cascade_Life :: struct {
     sub_uv_set:bool,
     sub_uv_movie:bool,
     method:string,            // InterpolationMethod of the RequiredModule
+    rectangle:bool,           // its ScreenAlignment draws sprites as tall as StartSize.Y; the others, square
 }
 
 @(private)
@@ -102,7 +103,9 @@ cascade_required :: proc(c:^unreal_scene.Context,e:^Unreal_Emitter,required:leve
     e.loop=loops==0
     if loops>1 {unreal_scene.warn(c,"%s: it loops %d times in Unreal; Mirai's effect plays once",life.who,int(loops))}
     info.local_space,_=level.bool_of(d,required,"bUseLocalSpace",false)
-    if alignment,_:=level.enum_of(d,required,"ScreenAlignment","PSA_Square");alignment=="PSA_Velocity" {info.render=.Velocity}
+    alignment,_:=level.enum_of(d,required,"ScreenAlignment","PSA_Square")
+    if alignment=="PSA_Velocity" {info.render=.Velocity}
+    life.rectangle=alignment=="PSA_Rectangle" || alignment=="PSA_Velocity"
     if axis,_:=level.enum_of(d,required,"LockAxisFlags","EPAL_NONE");axis=="EPAL_Z" || axis=="EPAL_NEGATIVE_Z" {info.render=.Horizontal}
     info.flipbook={u32(max(real(d,required,"SubImages_Horizontal",1),1)),u32(max(real(d,required,"SubImages_Vertical",1),1))}
     life.method,_=level.enum_of(d,required,"InterpolationMethod","PSUVIM_None")
@@ -178,7 +181,7 @@ cascade_module :: proc(c:^unreal_scene.Context,e:^Unreal_Emitter,module:level.Re
                 info.scale={mean.x/peak,mean.y/peak,mean.z/peak}
                 break
             }
-        } else if info.render==.Billboard || info.render==.Velocity || info.render==.Horizontal {
+        } else if life.rectangle && (info.render==.Billboard || info.render==.Velocity || info.render==.Horizontal) {
             slo:=[2]f32{max(size.min.x,0),max(size.min.y,0)}
             shi:=[2]f32{max(size.max.x,0),max(size.max.y,0)}
             mean:=(slo+shi)*0.5

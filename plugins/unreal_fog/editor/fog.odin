@@ -21,18 +21,17 @@ import fog "plugins:fog/runtime"
 // powers of two. Where it is thick, Unreal's fog shows its
 // FogInscatteringLuminance whatever lights it, and under a SkyAtmosphere the
 // light of the sky of the atmosphere too (unreal_scene.fog_sky): Mirai's
-// glow. Around its sun it adds a lobe without shadows, which Mirai's fog
-// gives as the light of the sun it scatters, shadowed (lobe_scatter); no
-// other light of the scene reaches Unreal's height fog.
+// glow, with no color, so that no light of the scene scatters in it, as none
+// reaches Unreal's height fog. The lobe Unreal adds around its sun is left
+// out with a warning.
 // Unreal's volumetric fog (`bEnableVolumetricFog`), which lights the medium by
 // the scene, maps directly to Mirai's volumetric fog: its `VolumetricFogAlbedo`
 // becomes `color`, `VolumetricFogScatteringDistribution` becomes `anisotropy`,
 // `VolumetricFogEmissive` becomes `glow`, and `FogDensity` is scaled by
 // Unreal's `0.5 * VolumetricFogExtinctionScale` match factor (`volumetric_rate`).
-// Without `bEnableVolumetricFog`, Mirai translates Unreal's legacy height fog
-// (`FogInscatteringLuminance` + atmosphere sky into `glow`, and its sun lobe
-// into `lobe_scatter`). `StartDistance` (or `VolumetricFogStartDistance` when
-// volumetric) becomes `start_distance` in metres. What else depends on the eye
+// Without `bEnableVolumetricFog`, Mirai translates Unreal's height fog
+// (`FogInscatteringLuminance` + atmosphere sky into `glow`). `StartDistance`
+// (or `VolumetricFogStartDistance` when volumetric) becomes `start_distance` in metres. What else depends on the eye
 // (where the fog stops being drawn and the opacity it stops at) and its
 // cubemap colors are left out with a warning.
 // Unreal draws one height fog in a scene, the first: so does the import.
@@ -94,40 +93,8 @@ INSCATTERING_LUMINANCE_VERSION :: 47
 INSCATTERING_COLOR_DEFAULT :: [3]f32{0.447,0.638,1}
 DIRECTIONAL_COLOR_DEFAULT :: [3]f32{0.25,0.25,0.125}
 
-// The exponent of Unreal's lobe around the sun as it clamps it.
-LOBE_EXPONENT_RANGE :: [2]f64{1e-6,1000}
-
 // The anisotropy Mirai's fog takes, as it clamps it.
 ANISOTROPY_MOST :: 0.95
-
-// Unreal's lobe around its sun, lobe times the power n (exponent) of the
-// cosine of the angle from the sun, as the light of a sun of illuminance
-// light (lux per channel) that Mirai's fog scatters by the share scattering
-// of it. The anisotropy: the one whose phase gathers its light toward the sun
-// as the lobe does, its peak over all it scatters equal to the lobe's,
-// cos^n over its integral 2π/(n+1). The color, the share of what it stops
-// that it scatters: the one with which thick fog seen toward the sun shows
-// the lobe's luminance, light*scattering*phase(0°)*color = lobe, each
-// channel in [0, 1]; with both, the fog scatters as much of the sun in all
-// as the lobe adds. Mirai's phase is Henyey-Greenstein, its peak
-// (1+g)/(4π(1-g)²) of a whole of 1: equal to (n+1)/(2π) where
-// a(1-g)² = 1+g with a = 2(n+1), whose root in [0, 1) is
-// ((2a+1) - sqrt(8a+1))/(2a). held: a channel needed more than 1. No color
-// where the sun gives the fog no light.
-lobe_scatter :: proc(lobe,light:[3]f32,scattering,exponent:f64) -> (color:[3]f32,anisotropy:f32,held:bool) {
-    a:=2*(clamp(exponent,LOBE_EXPONENT_RANGE[0],LOBE_EXPONENT_RANGE[1])+1)
-    g:=clamp(((2*a+1)-math.sqrt(8*a+1))/(2*a),0,ANISOTROPY_MOST)
-    peak:=(1+g)/(4*math.PI*(1-g)*(1-g))
-    anisotropy=f32(g)
-    for i in 0..<3 {
-        given:=f64(light[i])*max(scattering,0)*peak
-        if !(given>0) || !(lobe[i]>0) {continue}
-        share:=f64(lobe[i])/given
-        held||=share>1
-        color[i]=f32(min(share,1))
-    }
-    return
-}
 
 fogs_translate :: proc(c:^unreal_scene.Context,actors:[]int) -> int {
     unreal_scene.zone(c,"fog.translate")
@@ -164,7 +131,6 @@ fogs_translate :: proc(c:^unreal_scene.Context,actors:[]int) -> int {
         volume:=fog.FOG_VOLUME_DEFAULT
         lobe:[3]f32
         exponent:=4.0
-        held:bool
         extinction_scale:=1.0
         if volumetric {
             albedo,_:=unreal_scene.color_of(d,ref,"VolumetricFogAlbedo",{1,1,1})
@@ -202,8 +168,7 @@ fogs_translate :: proc(c:^unreal_scene.Context,actors:[]int) -> int {
             // The lobe Unreal adds around the sun: its directional luminance times the luminance of the sun, and the sun through the atmosphere.
             lobe=(directional*sky.sun_luminance+(cubemap!=0?{}:sky.sun))*kept
             exponent,_=level.real_of(d,ref,"DirectionalInscatteringExponent",4)
-            volume.color,volume.anisotropy,held=lobe_scatter(lobe,sky.light,f64(sky.scattering),exponent)
-            if volume.color=={} {volume.anisotropy=0}
+            volume.color,volume.anisotropy={},0
             volume.glow=glow
             volume.density=f32(fog_rate(density))
             start,_:=level.real_of(d,ref,"StartDistance",0)
@@ -244,11 +209,7 @@ fogs_translate :: proc(c:^unreal_scene.Context,actors:[]int) -> int {
         } else {
             if lobe!={} {
                 from,_:=level.real_of(d,ref,"DirectionalInscatteringStartDistance",10000)
-                if volume.color=={} {
-                    unreal_scene.warn(c,"%s: Unreal adds to its fog a glow around its sun, %v nits looking at it and the power %.3g of the cosine away from it; the sun of the level scatters no light in Mirai's fog, so it is left out",label,lobe,exponent)
-                } else {
-                    unreal_scene.warn(c,"%s: Unreal adds to its fog a glow around its sun past %.3g m from the eye, %v nits looking at it and the power %.3g of the cosine away from it, without shadows; Mirai's fog scatters the sun from the eye on and with shadows, by the color %v and the anisotropy %.3g, which give that luminance toward the sun and as much light in all%s, and by that color it scatters the light around it too",label,from/100,lobe,exponent,volume.color,volume.anisotropy,held?" (a channel brighter than a color of 1 gives is held there)":"")
-                }
+                unreal_scene.warn(c,"%s: Unreal adds to its fog a glow around its sun past %.3g m from the eye, %v nits looking at it and the power %.3g of the cosine away from it; Mirai's height fog glows alike toward every side and scatters no light of the scene, so it is left out",label,from/100,lobe,exponent)
             }
             if opacity,_:=level.real_of(d,ref,"FogMaxOpacity",1);opacity<1 {unreal_scene.warn(c,"%s: its fog stops at an opacity of %.2g in Unreal; a medium in Mirai lets less through the more of it there is",label,opacity)}
             if cutoff,_:=level.real_of(d,ref,"FogCutoffDistance",0);cutoff>0 {unreal_scene.warn(c,"%s: its fog stops %.3g m from the eye in Unreal; Mirai's medium is in the world and goes on to the sky",label,cutoff/100)}

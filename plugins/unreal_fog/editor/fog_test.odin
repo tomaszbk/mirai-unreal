@@ -185,10 +185,9 @@ the_height_fog_of_an_unreal_level_fills_its_box_with_its_density_and_glow :: pro
 // its height fog the light of the sky of the atmosphere far away, lit by its
 // warm sun of 25 lux 38° over the horizon, which takes the violet of its
 // inscattering color toward beige; with no atmosphere the glow is that color
-// alone. Its lobe around the sun is the sun its fog scatters (lobe_scatter):
-// without an atmosphere, its directional color times the luminance of the
-// sun; under one, more, the sun through the air; with a black directional
-// color and no atmosphere, none.
+// alone. Its fog has no color, so neither the sky nor its lights scatter in
+// it, and its lobe around the sun is a warning that it is left out; with a
+// black directional color and no atmosphere, no warning.
 @(test)
 under_a_sky_atmosphere_the_height_fog_glows_with_the_light_of_its_sky :: proc(t:^testing.T) {
     Case :: struct {atmosphere,volumetric:bool,sky:[3]f32,directional:[3]f32}
@@ -255,7 +254,7 @@ under_a_sky_atmosphere_the_height_fog_glows_with_the_light_of_its_sky :: proc(t:
         }
         lobe,taken:=false,!test_case.volumetric
         for w in report.imports.warnings {
-            lobe||=strings.contains(w,"glow around its sun") && strings.contains(w,"with shadows")
+            lobe||=strings.contains(w,"glow around its sun") && strings.contains(w,"left out")
             taken||=strings.contains(w,"Unreal limits volumetric fog") && strings.contains(w,"albedo")
         }
         has_lobe:=!test_case.volumetric && test_case.directional!={}
@@ -265,13 +264,11 @@ under_a_sky_atmosphere_the_height_fog_glows_with_the_light_of_its_sky :: proc(t:
         scene:asset.Scene
         if !testing.expect_value(t,asset.scene_load(&scene,&types,report.scene_path),asset.Error.None) {return}
         defer asset.scene_destroy(&scene)
-        written:render.Sun
         imported:=false
         for row in 0..<asset.scene_entity_count(&scene) {
-            if written,imported=asset.scene_get(&scene,asset.scene_entity(&scene,row).id,"Sun",render.Sun);imported {break}
+            if _,imported=asset.scene_get(&scene,asset.scene_entity(&scene,row).id,"Sun",render.Sun);imported {break}
         }
         if !testing.expectf(t,imported,"case %d: the sun is imported",n) {continue}
-        light:=written.color*written.illuminance
         found:=false
         for row in 0..<asset.scene_entity_count(&scene) {
             e:=asset.scene_entity(&scene,row)
@@ -284,58 +281,8 @@ under_a_sky_atmosphere_the_height_fog_glows_with_the_light_of_its_sky :: proc(t:
             }
             sky:=volume.glow-inscattering
             for c in 0..<3 {testing.expectf(t,abs(sky[c]-test_case.sky[c])<=0.05*max(test_case.sky[c],0.01),"case %d: the sky adds %v to the glow, not %v",n,sky,test_case.sky)}
-            if !has_lobe {
-                testing.expectf(t,volume.color=={} && volume.anisotropy==0,"case %d: no lobe, no scattering: %v %v",n,volume.color,volume.anisotropy)
-                continue
-            }
-            _,g,_:=lobe_scatter({1,1,1},light,f64(written.scattering),f64(exponent))
-            testing.expectf(t,abs(volume.anisotropy-g)<1e-5,"case %d: anisotropy %v, not %v",n,volume.anisotropy,g)
-            if test_case.atmosphere {
-                // The sun through the air adds to the lobe.
-                for c in 0..<3 {testing.expectf(t,volume.color[c]>0,"case %d: color %v",n,volume.color)}
-                continue
-            }
-            // Unreal's lobe: its directional color times the luminance Unreal weighs the light of the sun by.
-            luminance:=0.3*light.r+0.59*light.g+0.11*light.b
-            expected,_,_:=lobe_scatter(test_case.directional*luminance,light,f64(written.scattering),f64(exponent))
-            for c in 0..<3 {testing.expectf(t,expected[c]>0 && abs(volume.color[c]-expected[c])<1e-5,"case %d: color %v, not %v",n,volume.color,expected)}
+            testing.expectf(t,volume.color=={} && volume.anisotropy==0,"case %d: the height fog scatters no light of the scene: %v %v",n,volume.color,volume.anisotropy)
         }
         testing.expectf(t,found,"case %d: the fog is an entity",n)
-    }
-}
-
-// Unreal's lobe around the sun as the sun Mirai's fog scatters: the phase
-// gathers its light toward the sun as the power of the cosine does, thick
-// fog seen toward the sun shows the lobe's luminance and scatters as much in
-// all as the lobe adds, each channel held in [0, 1]; no color where the sun
-// gives the fog no light.
-@(test)
-the_lobe_around_the_sun_is_the_sun_the_fog_scatters :: proc(t:^testing.T) {
-    Case :: struct {lobe,light:[3]f32,scattering,exponent:f64,held:bool}
-    cases:=[]Case{
-        {lobe={2.9,2.7,6.2},light={45.8,20.7,5.9},scattering=2,exponent=4},
-        {lobe={0.5,0.5,0.5},light={10,10,10},scattering=1,exponent=1},
-        {lobe={40,1,1},light={1,10,10},scattering=1,exponent=16,held=true},
-        {lobe={1,1,1},light={10,10,10},scattering=0,exponent=4},
-    }
-    for c,n in cases {
-        color,g,held:=lobe_scatter(c.lobe,c.light,c.scattering,c.exponent)
-        testing.expectf(t,held==c.held,"case %d: held %v",n,held)
-        phase :: proc(g,cosine:f64) -> f64 {return (1-g*g)/(4*math.PI*math.pow(1+g*g-2*g*cosine,1.5))}
-        // The lobe over all it adds peaks at (n+1)/(2π); the phase, of a whole of 1, peaks as high.
-        gathered:=(c.exponent+1)/(2*math.PI)
-        testing.expectf(t,g>0 && abs(phase(f64(g),1)-gathered)<1e-4*gathered,"case %d: anisotropy %v gathers its light toward the sun otherwise than the lobe",n,g)
-        for i in 0..<3 {
-            given:=f64(c.light[i])*c.scattering*phase(f64(g),1)*f64(color[i])
-            switch {
-            case c.scattering==0:testing.expectf(t,color[i]==0,"case %d: no light, no color: %v",n,color)
-            case color[i]==1:testing.expectf(t,c.held && given<=f64(c.lobe[i]),"case %d: channel %d held at 1",n,i)
-            case:
-                testing.expectf(t,abs(given-f64(c.lobe[i]))<1e-4*f64(c.lobe[i]),"case %d: channel %d gives %v nits, not %v",n,i,given,c.lobe[i])
-                // As much light in all as the lobe adds, c.lobe[i]·2π/(n+1).
-                whole:=f64(c.light[i])*c.scattering*f64(color[i])
-                testing.expectf(t,abs(whole-f64(c.lobe[i])/gathered)<1e-4*whole,"case %d: channel %d scatters %v in all",n,i,whole)
-            }
-        }
     }
 }
