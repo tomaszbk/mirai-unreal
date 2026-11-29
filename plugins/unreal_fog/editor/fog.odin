@@ -17,8 +17,9 @@ import fog "plugins:fog/runtime"
 // bottom of its landscape or, without one under the actor, at the height of
 // the actor: over it both thin alike, and under it Unreal's grows without
 // end and Mirai's holds.
-// Unreal's density and height falloff are FogDensity/1000 per centimetre in
-// powers of two. Where it is thick, Unreal's fog shows its
+// Unreal's height falloff is FogHeightFalloff/1000 per centimetre in powers
+// of two; its density FogDensity/1000 per centimetre, but its line integral of
+// that density carries ln 2 once more (fog_density_rate). Where it is thick, Unreal's fog shows its
 // FogInscatteringLuminance whatever lights it, and under a SkyAtmosphere the
 // light of the sky of the atmosphere too (unreal_scene.fog_sky): Mirai's
 // glow, with no color, so that no light of the scene scatters in it, as none
@@ -45,9 +46,16 @@ fog_unreal_default :: proc() -> (f:Fog_Unreal) {
     return
 }
 
-// FogDensity or FogHeightFalloff of Unreal as its height fog takes them, per
-// metre in powers of e.
-fog_rate :: proc(unreal_value:f64) -> f64 {return unreal_value/10*math.LN2}
+// FogHeightFalloff of Unreal as its height fog takes it, per metre in powers
+// of e.
+fog_falloff_rate :: proc(unreal_falloff:f64) -> f64 {return unreal_falloff/10*math.LN2}
+
+// FogDensity of Unreal as the light its height fog lets through shows it: the
+// extinction per metre in powers of e. Its density thins in powers of two, but
+// its line integral is (1 - 2^-F)/F times the density over the length, ln 2
+// times that of the density, and what it lets through is 2 to the minus that:
+// e^(-FogDensity/1000 per cm * ln2 * ln2 * length).
+fog_density_rate :: proc(unreal_density:f64) -> f64 {return unreal_density/10*math.LN2*math.LN2}
 
 // The bottom of the landscape of a level in Mirai's space, the lowest ground
 // a view stands on; +inf without one.
@@ -171,11 +179,11 @@ fogs_translate :: proc(c:^unreal_scene.Context,actors:[]int) -> int {
             exponent,_=level.real_of(d,ref,"DirectionalInscatteringExponent",4)
             volume.color,volume.anisotropy={},0
             volume.glow=glow
-            volume.density=f32(fog_rate(density))
+            volume.density=f32(fog_density_rate(density))
             start,_:=level.real_of(d,ref,"StartDistance",0)
             volume.start_distance=f32(max(start,0)/100)
         }
-        volume.falloff=f32(fog_rate(falloff))
+        volume.falloff=f32(fog_falloff_rate(falloff))
         volume.zone.blend=0
         height:=f64(world.position.y)
         base:=fog_base(height,ground)
@@ -190,9 +198,9 @@ fogs_translate :: proc(c:^unreal_scene.Context,actors:[]int) -> int {
             second_falloff,_:=unreal_scene.chain_real(&second,"FogHeightFalloff",0.2)
             offset,_:=unreal_scene.chain_real(&second,"FogHeightOffset",0)
             added:=volume
-            added.density=f32(volumetric_rate(second_density,extinction_scale) if volumetric else fog_rate(second_density))
+            added.density=f32(volumetric_rate(second_density,extinction_scale) if volumetric else fog_density_rate(second_density))
             if volumetric {added.glow={}}
-            added.falloff=f32(fog_rate(second_falloff))
+            added.falloff=f32(fog_falloff_rate(second_falloff))
             raised:=height+offset/100
             added_base:=fog_base(raised,ground)
             added.density*=f32(fog_growth(added.falloff,raised,added_base))

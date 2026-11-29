@@ -161,7 +161,7 @@ the_height_fog_of_an_unreal_level_fills_its_box_with_its_density_and_glow :: pro
                 found=true
                 transform,_:=asset.scene_get(&scene,e.id,"Transform",core.Transform)
                 testing.expectf(t,abs(transform.position.y-199.66)<1e-2,"case %d: the box is centred at %v",n,transform.position)
-                expected:=f32((volumetric_rate(0.028094999492168427,f64(test_case.extinction_scale)) if test_case.volumetric else 0.028094999492168427/10*math.LN2)*growth)
+                expected:=f32((volumetric_rate(0.028094999492168427,f64(test_case.extinction_scale)) if test_case.volumetric else 0.028094999492168427/10*math.LN2*math.LN2)*growth)
                 testing.expectf(t,abs(volume.density-expected)<1e-6*expected,"case %d: density %v, not %v",n,volume.density,expected)
                 testing.expectf(t,abs(volume.base-base)<1e-2,"case %d: base %v m over the bottom, not %v",n,volume.base,base)
                 testing.expect(t,abs(volume.falloff-f32(0.02*math.LN2))<1e-6)
@@ -170,7 +170,7 @@ the_height_fog_of_an_unreal_level_fills_its_box_with_its_density_and_glow :: pro
             added=true
             testing.expectf(t,e.name=="Mist second fog","only the first height fog and its second: %s",e.name)
             testing.expect(t,volume.zone.mode==.Add,"the second fog adds to the first")
-            expected:=f32((volumetric_rate(0.2,f64(test_case.extinction_scale)) if test_case.volumetric else 0.2/10*math.LN2)*second_growth)
+            expected:=f32((volumetric_rate(0.2,f64(test_case.extinction_scale)) if test_case.volumetric else 0.2/10*math.LN2*math.LN2)*second_growth)
             testing.expectf(t,abs(volume.density-expected)<1e-5*expected,"case %d: second density %v, not %v",n,volume.density,expected)
             second_base:=f32(min(height+3,ground)-bottom)
             testing.expectf(t,abs(volume.base-second_base)<1e-2,"case %d: second base %v, not %v",n,volume.base,second_base)
@@ -284,5 +284,53 @@ under_a_sky_atmosphere_the_height_fog_glows_with_the_light_of_its_sky :: proc(t:
             testing.expectf(t,volume.color=={} && volume.anisotropy==0,"case %d: the height fog scatters no light of the scene: %v %v",n,volume.color,volume.anisotropy)
         }
         testing.expectf(t,found,"case %d: the fog is an entity",n)
+    }
+}
+
+// The height fog of Dreamscape's DemoMap as its fields were recorded
+// (FogDensity 0.021428, FogHeightFalloff 0.3, StartDistance 1571.43 cm, the
+// actor at z -2354.72 cm) seen from 116.99 m under Mirai's origin, 93.45 m
+// under the actor, with its base on the bottom of the landscape 146 m under
+// the origin. What Unreal's height fog lets through a ray of `d` metres from
+// the eye, 2 to the minus its line integral from the start distance on (that
+// integral (1 - 2^-F)/F times the density where the ray starts over its
+// length, F the falloff times the rise of the ray), is what the imported
+// medium lets through by Beer-Lambert, level and rising.
+@(test)
+the_imported_height_fog_lets_through_what_unreals_does :: proc(t:^testing.T) {
+    Case :: struct {d,rise,through:f64}
+    // through: Unreal's, worked out by hand from the recorded fields.
+    cases:=[]Case{
+        {20,0,0.970},{50,0,0.782},{100,0,0.546},{300,0,0.130},
+        {50,0.0559,0.789},{100,0.0559,0.567},{300,0.0559,0.181},
+    }
+    density,falloff,height,start:=0.021428,0.3,-23.5472,15.7143
+    eye,ground:=-116.992,-146.0
+    rate,thinning:=fog_density_rate(density),fog_falloff_rate(falloff)
+    base:=fog_base(height,ground)
+    at_base:=rate*fog_growth(f32(thinning),height,base)
+    for c in cases {
+        // Unreal's, in its own units: per centimetre in powers of two.
+        unreal:=1.0
+        if c.d*100>start*100 {
+            from:=(eye+start*c.rise-height)*100
+            origin:=density/1000*math.pow(2,-falloff/1000*from)
+            f:=falloff/1000*(c.d-start)*c.rise*100
+            line:=f>1e-6?(1-math.pow(2,-f))/f:math.LN2
+            unreal=math.pow(2,-origin*line*(c.d-start)*100)
+        }
+        testing.expectf(t,abs(unreal-c.through)<2e-3,"%v m rising %v: Unreal lets through %v, not %v",c.d,c.rise,unreal,c.through)
+        // Mirai's: the density at the base thinning by e^(-falloff * height over it), integrated from the start.
+        stopped:=0.0
+        if c.d>start {
+            n:=4096
+            step:=(c.d-start)/f64(n)
+            for i in 0..<n {
+                y:=eye+(start+(f64(i)+0.5)*step)*c.rise
+                stopped+=at_base*math.exp(-thinning*max(y-base,0))*step
+            }
+        }
+        mirai:=math.exp(-stopped)
+        testing.expectf(t,abs(mirai-unreal)<1e-3,"%v m rising %v: the imported fog lets through %v, Unreal %v",c.d,c.rise,mirai,unreal)
     }
 }
