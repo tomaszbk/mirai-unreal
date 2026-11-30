@@ -1207,6 +1207,41 @@ a_sky_light_of_a_cubemap_lights_from_its_image_by_its_intensity_turned_as_unreal
     }
 }
 
+// What a sky light captures of the air of an atmosphere Mirai's Sky lights
+// by, the air it draws; what it captures of a scene without one, Mirai's sky
+// does not, and the import says so.
+@(test)
+a_sky_light_that_captures_an_atmosphere_lights_by_the_air_it_draws :: proc(t:^testing.T) {
+    f:=folders_make("captured")
+    defer folders_remove(f)
+    for air in ([2]bool{false,true}) {
+        l:=fixture.level_begin("/Game/Maps/Map")
+        w:=&l.w
+        sky:=fixture.actor_add(&l,fixture.engine_class(w,"SkyLight"),"SkyLight_0","Sky light")
+        fixture.actor_set(&l,sky,fixture.component_add(&l,sky,fixture.engine_class(w,"SkyLightComponent"),"SkyLightComponent0",fixture.bytes_make()))
+        sun:=fixture.actor_add(&l,fixture.engine_class(w,"DirectionalLight"),"DirectionalLight_0","Sun")
+        fixture.actor_set(&l,sun,fixture.component_add(&l,sun,fixture.engine_class(w,"DirectionalLightComponent"),"LightComponent0",fixture.bytes_make()))
+        if air {
+            atmosphere:=fixture.actor_add(&l,fixture.engine_class(w,"SkyAtmosphere"),"SkyAtmosphere_0","Air")
+            fixture.actor_set(&l,atmosphere,fixture.component_add(&l,atmosphere,fixture.engine_class(w,"SkyAtmosphereComponent"),"SkyAtmosphereComponent0",fixture.bytes_make()))
+        }
+        _=os.write_entire_file(f.map_path,fixture.level_bytes(&l))
+        imports:=fixture.store_open(f.mirai)
+        defer fixture.store_close(imports)
+        report,error:=level_import(f.map_path,fixture.into(f.mirai,imports),engine_content="-")
+        if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
+        defer level_report_destroy(&report)
+        testing.expectf(t,has_warning(&report,"captures the light of the sky")==!air,"a capture is a warning only without an atmosphere (air %v)",air)
+        types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+        scene:asset.Scene
+        if !testing.expect_value(t,asset.scene_load(&scene,&types,report.scene_path),asset.Error.None) {return}
+        defer asset.scene_destroy(&scene)
+        e,_,found:=entity_named(&scene,"Sky")
+        shown,has_sky:=asset.scene_get(&scene,e,"Sky",render.Sky)
+        testing.expect(t,found && has_sky && shown.atmosphere==air,"the Sky draws the air of the atmosphere")
+    }
+}
+
 // A map that shows a cube and a sphere of Unreal's engine, the sphere with a
 // material of the engine over its own.
 @(private="file")
