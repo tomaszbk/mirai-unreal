@@ -135,7 +135,8 @@ element_arrays_read :: proc(r:^Reader,v:Versions,t:^Topology,scratch:mem.Allocat
         if failed(r) {return}
     }
     t.instances.words,t.instances.count=bits_read(r,"vertex instance ids")
-    t.instance_vertex=make([]i32,t.instances.count,scratch)
+    t.instance_vertex=room(r,i32,t.instances.count,scratch,"vertex instances")
+    if failed(r) {return}
     for id in 0..<t.instances.count {
         if !id_used(t.instances.words,t.instances.count,id) {continue}
         t.instance_vertex[id]=i32_read(r,"vertex of a vertex instance")
@@ -143,7 +144,8 @@ element_arrays_read :: proc(r:^Reader,v:Versions,t:^Topology,scratch:mem.Allocat
         if failed(r) {return}
     }
     t.edges.words,t.edges.count=bits_read(r,"edge ids")
-    t.edge_vertices=make([][2]i32,t.edges.count,scratch)
+    t.edge_vertices=room(r,[2]i32,t.edges.count,scratch,"edges")
+    if failed(r) {return}
     for id in 0..<t.edges.count {
         if !id_used(t.edges.words,t.edges.count,id) {continue}
         t.edge_vertices[id]={i32_read(r,"edge vertex"),i32_read(r,"edge vertex")}
@@ -151,8 +153,9 @@ element_arrays_read :: proc(r:^Reader,v:Versions,t:^Topology,scratch:mem.Allocat
         if failed(r) {return}
     }
     t.polygons.words,t.polygons.count=bits_read(r,"polygon ids")
-    t.polygon_group=make([]i32,t.polygons.count,scratch)
-    t.polygon_instances=make([][]u8,t.polygons.count,scratch)
+    t.polygon_group=room(r,i32,t.polygons.count,scratch,"polygons")
+    t.polygon_instances=room(r,[]u8,t.polygons.count,scratch,"polygons")
+    if failed(r) {return}
     for id in 0..<t.polygons.count {
         if failed(r) {return}
         if !id_used(t.polygons.words,t.polygons.count,id) {t.polygon_group[id]= -1;continue}
@@ -185,8 +188,8 @@ element_arrays_read :: proc(r:^Reader,v:Versions,t:^Topology,scratch:mem.Allocat
     polygons:=make([dynamic]i32,scratch)
     for id in 0..<count {
         if !id_used(words,count,id) {continue}
-        append(&triangles,[3]i32{i32_read(r,"triangle vertex instance"),i32_read(r,"triangle vertex instance"),i32_read(r,"triangle vertex instance")})
-        append(&polygons,i32_read(r,"polygon of a triangle"))
+        put(r,&triangles,[3]i32{i32_read(r,"triangle vertex instance"),i32_read(r,"triangle vertex instance"),i32_read(r,"triangle vertex instance")},"triangles")
+        put(r,&polygons,i32_read(r,"polygon of a triangle"),"triangles")
         if failed(r) {return}
     }
     t.triangle_corners,t.triangle_polygon=triangles[:],polygons[:]
@@ -206,8 +209,8 @@ attributes_read :: proc(r:^Reader,v:Versions,scratch:mem.Allocator) -> []Attribu
                 name:=text_string(r,"attribute name",scratch)
                 attribute:=attribute_set_read(r,v,type,1,scratch)
                 attribute.name=name
+                put(r,&list,attribute,"attributes")
                 if failed(r) {return nil}
-                append(&list,attribute)
             }
         }
         return list[:]
@@ -224,8 +227,8 @@ attributes_read :: proc(r:^Reader,v:Versions,scratch:mem.Allocator) -> []Attribu
         if extent>64 {bad(r,.Limit,"mesh attribute extent");return nil}
         attribute:=attribute_set_read(r,v,Attribute_Type(type),extent,scratch)
         attribute.name=name
+        put(r,&list,attribute,"attributes")
         if failed(r) {return nil}
-        append(&list,attribute)
     }
     return list[:]
 }
@@ -243,7 +246,8 @@ attribute_set_read :: proc(r:^Reader,v:Versions,type:Attribute_Type,extent:int,s
         for channel in 0..<channels {
             count:=count_read(r,8,"attribute chunk count")
             kept:=channel==0 && type!=.Name && type!=.Transform
-            if kept {a.chunks=make([]Chunk,count,scratch)}
+            if kept {a.chunks=room(r,Chunk,count,scratch,"attribute chunks")}
+            if failed(r) {return}
             for at in 0..<count {
                 values:=count_read(r,0,"attribute chunk value count")
                 start:=r.at
@@ -259,7 +263,8 @@ attribute_set_read :: proc(r:^Reader,v:Versions,type:Attribute_Type,extent:int,s
             if failed(r) {return}
         }
     } else {
-        a.channels=make([]Channel,channels,scratch)
+        a.channels=room(r,Channel,channels,scratch,"attribute channels")
+        if failed(r) {return}
         for &channel in a.channels {
             channel=channel_read(r,v,type,scratch)
             if failed(r) {return}
@@ -289,10 +294,11 @@ channel_read :: proc(r:^Reader,v:Versions,type:Attribute_Type,scratch:mem.Alloca
         if count>len(r.bytes) {bad(r,.Truncated,"name attribute count");return}
         unique_count:=int(u32_read(r,"name attribute unique count"))
         if unique_count==0 || unique_count>count {bad(r,.Malformed,"name attribute unique count");return}
-        unique:=make([]string,unique_count,scratch)
+        unique:=room(r,string,unique_count,scratch,"name attribute values")
         for &name in unique {name=text_string(r,"name attribute value",scratch)}
         c.count=count
-        c.names=make([]string,count,scratch)
+        c.names=room(r,string,count,scratch,"name attribute values")
+        if failed(r) {return}
         if unique_count==1 || unique_count==count {
             for &name,i in c.names {name=unique[unique_count==1?0:i]}
             return
@@ -315,7 +321,7 @@ channel_read :: proc(r:^Reader,v:Versions,type:Attribute_Type,scratch:mem.Alloca
     if new_format(v) {_=u32_read(r,"attribute extent")}
     if type==.Name {
         c.count=count_read(r,4,"name attribute count")
-        c.names=make([]string,c.count,scratch)
+        c.names=room(r,string,c.count,scratch,"name attribute values")
         for &name in c.names {name=text_string(r,"name attribute value",scratch)}
         return
     }

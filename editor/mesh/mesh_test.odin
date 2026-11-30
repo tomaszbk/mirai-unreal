@@ -1,6 +1,7 @@
 package mesh
 
 import "core:math/linalg"
+import "core:mem"
 import "core:slice"
 import "core:testing"
 import fixture "project:plugins/unreal/editor/fixture/files"
@@ -336,4 +337,39 @@ a_flat_box_of_a_body_setup_keeps_the_least_half_extent_chaos_gives_it :: proc(t:
     if !testing.expectf(t,body_error.code==.None,"body: %v",body_error) {return}
     if !testing.expect_value(t,len(body.shapes),1) {return}
     testing.expect_value(t,body.shapes[0].size,[3]f32{100,50,BOX_HALF_MIN})
+}
+
+// A source model whose normals are made, decoded with scratch memory that
+// runs out at every size short of what it takes: an error, Out_Of_Memory
+// where its normals are made, never a crash; with enough it is read.
+@(test)
+a_mesh_decoded_without_memory_for_its_normals_is_an_error :: proc(t:^testing.T) {
+    for layout in fixture.Mesh_Layout {
+        f:=quad(layout)
+        f.normals,f.tangents=nil,nil
+        p,error:=unreal.package_open(fixture.static_mesh_package(f),limits=LIMITS)
+        if !testing.expectf(t,error.code==.None,"package: %v",error) {continue}
+        defer unreal.package_destroy(&p)
+        index:=-1
+        for _,i in p.exports {if static_mesh_is(&p,i) {index=i}}
+        source,read_error:=mesh_read(&p,index,.Lod0)
+        if !testing.expectf(t,read_error.code==.None,"read: %v",read_error) {continue}
+        defer static_mesh_destroy(&source)
+        decoder,_:=kraken.decoder_make(context.temp_allocator)
+        out_of_memory:=0
+        for size:=64;;size+=64 {
+            buffer:=make([]u8,size,context.temp_allocator)
+            arena:mem.Arena
+            mem.arena_init(&arena,buffer)
+            mesh,decode_error:=mesh_decode(&p,&source,&decoder,scratch=mem.arena_allocator(&arena))
+            if decode_error.code==.None {
+                testing.expectf(t,linalg.length(mesh.corner_normal[0]-[3]f32{0,0,1})<1e-5,"%v: the normals are made: %v",layout,mesh.corner_normal[0])
+                mesh_destroy(&mesh)
+                break
+            }
+            if decode_error.code==.Out_Of_Memory && decode_error.field=="the normals of the mesh" {out_of_memory+=1}
+            if !testing.expectf(t,size<1<<20,"%v: it is read with a MiB of scratch",layout) {break}
+        }
+        testing.expectf(t,out_of_memory>0,"%v: without memory for its normals it says so",layout)
+    }
 }

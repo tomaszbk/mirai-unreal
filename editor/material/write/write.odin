@@ -252,8 +252,12 @@ source_pixels :: proc(b:^Builder,path:string,decoder:^kraken.Decoder) -> ^materi
     source:=source_texture(b,path)
     if !source_decoded(b,path,source,decoder) || source.input.source.cube || source.input.source.layers>1 {return nil}
     if source.pixels_ready {return &source.pixels}
-    source.pixels=pixels_of(&source.input.source,source.usage,b.allocator)
-    source.pixels_ready=true
+    pixels,ok:=pixels_of(&source.input.source,source.usage,b.allocator)
+    if !ok {
+        texture_note(b,source,fmt.tprintf("texture %s: no memory for its texels; what samples it reads white",path))
+        return nil
+    }
+    source.pixels,source.pixels_ready=pixels,true
     return &source.pixels
 }
 

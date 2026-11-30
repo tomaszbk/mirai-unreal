@@ -144,7 +144,8 @@ bake_made :: proc(data:[]u8,allocator:mem.Allocator) -> (made:textures.Source,ok
         source,usage,error:=texture.made_decode(packed,&decoder,context.temp_allocator)
         if error.code!=.None || source.cube || source.layers>1 {continue}
         p=new(material.Pixels,context.temp_allocator)
-        p^=pixels_of(&source,usage,context.temp_allocator)
+        if p==nil {return}
+        p^=pixels_of(&source,usage,context.temp_allocator) or_return
     }
     texels,width,height,_,baked:=material.image_bake(&g,image,encodings,pixels,false,allocator)
     if !baked {return}
@@ -153,10 +154,13 @@ bake_made :: proc(data:[]u8,allocator:mem.Allocator) -> (made:textures.Source,ok
 
 // A texture as Unreal's sampler reads it, from its texels and the use Unreal
 // gives it: linear values, or a normal map unpacked to -1..1 with its Z rebuilt.
+// False when allocator has no memory for it.
 @(private)
-pixels_of :: proc(from:^textures.Source,usage:texture.Usage,allocator:mem.Allocator) -> material.Pixels {
+pixels_of :: proc(from:^textures.Source,usage:texture.Usage,allocator:mem.Allocator) -> (pixels:material.Pixels,ok:bool) {
     count:=from.width*from.height
-    pixels:=material.Pixels{from.width,from.height,make([][4]f32,count,allocator)}
+    texels,no_room:=make([][4]f32,count,allocator)
+    if no_room!=nil {return}
+    pixels={from.width,from.height,texels}
     transfer:=textures.transfer_make(usage==.Color && !textures.source_hdr(from.format))
     for i in 0..<count {
         texel:=textures.texel_read(from.texels,from.format,i,&transfer)
@@ -169,5 +173,5 @@ pixels_of :: proc(from:^textures.Source,usage:texture.Usage,allocator:mem.Alloca
         }
         pixels.texels[i]=texel
     }
-    return pixels
+    return pixels,true
 }

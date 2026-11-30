@@ -15,6 +15,7 @@ import "mirai:cook/textures"
 import "project:plugins/unreal/editor/kraken"
 import material "project:plugins/unreal/editor/material"
 import fx "project:plugins/unreal/editor/material/fixture"
+import texture "project:plugins/unreal/editor/texture"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -671,4 +672,22 @@ an_import_builds_each_texture_once :: proc(t:^testing.T) {
     a,b:=first.images[0].cooked.built,taken.built
     testing.expect(t,len(a.mips)==len(b.mips) && a.format==b.format && a.width==b.width)
     for level,i in a.mips {testing.expect(t,slice.equal(level,b.mips[i]))}
+}
+
+// The pixels of a texture, read with an allocator out of memory, are refused,
+// never written past what was not made; with memory they are read.
+@(test)
+pixels_without_memory_are_refused :: proc(t:^testing.T) {
+    texels:=make([]u8,4*4*4,context.temp_allocator)
+    for &v,i in texels {v=u8(i)}
+    source:=textures.rgba8(texels,4,4)
+    for usage in texture.Usage {
+        buffer:=make([]u8,64,context.temp_allocator)
+        arena:mem.Arena
+        mem.arena_init(&arena,buffer)
+        _,ok:=pixels_of(&source,usage,mem.arena_allocator(&arena))
+        testing.expectf(t,!ok,"%v: 16 pixels do not fit in 64 bytes",usage)
+        pixels,read:=pixels_of(&source,usage,context.temp_allocator)
+        testing.expectf(t,read && len(pixels.texels)==16 && pixels.width==4,"%v: with memory they are read",usage)
+    }
 }

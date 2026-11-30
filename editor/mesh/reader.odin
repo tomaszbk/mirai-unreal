@@ -20,6 +20,21 @@ bad :: proc(r:^Reader,code:unreal.Error_Code,field:string) {
 @(private)
 failed :: #force_inline proc(r:^Reader) -> bool {return r.error.code!=.None}
 
+// count values of T from allocator, or none with r failed: no memory for field.
+@(private)
+room :: proc(r:^Reader,$T:typeid,count:int,allocator:mem.Allocator,field:string) -> []T {
+    if r.error.code!=.None {return nil}
+    out,error:=make([]T,count,allocator)
+    if error!=nil {bad(r,.Out_Of_Memory,field);return nil}
+    return out
+}
+
+// Appends value to list, or fails r: no memory for field.
+@(private)
+put :: proc(r:^Reader,list:^[dynamic]$T,value:T,field:string) {
+    if _,error:=append(list,value);error!=nil {bad(r,.Out_Of_Memory,field)}
+}
+
 @(private)
 take :: proc(r:^Reader,count:int,field:string) -> []u8 {
     if r.error.code!=.None {return nil}
