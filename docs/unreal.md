@@ -827,8 +827,12 @@ entity, the imported meshes and the time.
   it as 0.18 (`unreal_display_offset`). Its saturation, contrast and gamma, with those of
   shadows, midtones and highlights and their limits, are a layer of the engine's `ColorGrade` (a `Grade`
   material of the import, one per grade); the luminance it weighs them by is that of Mirai's working
-  space, not Unreal's AP1. A camera's exposure is what it overrides over the unbound volumes. Bloom
-  and vignette are a `Lens_Volume` of the `unreal_lens` bridge on the same entities
+  space, not Unreal's AP1. Its gain, which multiplies after the contrast k and gamma g, is the
+  `tint` before them, the gain to g/k: exact while the shadows, midtones and highlights leave the
+  whole image's as they are (their own gains are a warning). Dynamic global illumination by any
+  method is Mirai's GI, which always bounces; a volume that turns it off is a warning. A camera's
+  exposure is what it overrides over the unbound volumes. Bloom (with its method) and vignette are
+  a `Lens_Volume` of the `unreal_lens` bridge on the same entities
   ([lens](translators.md#lens-unreal_lens)); without it what a volume overrides of them is a warning
   that names the `lens` plugin. The rest of what it overrides is a warning; `ReflectionCapture`s,
   which GI replaces, what only Unreal's editor uses, World Partition's HLOD (Mirai's is per cell),

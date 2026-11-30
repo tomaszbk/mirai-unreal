@@ -107,7 +107,7 @@ setting_default :: proc(c:^Context,name:string) -> (value:[4]f64,text:string) {
     case "ColorCorrectionHighlightsMin":return {0.5,0,0,0},""
     case "ColorCorrectionHighlightsMax":return {1,0,0,0},""
     }
-    if strings.has_prefix(name,"ColorSaturation") || strings.has_prefix(name,"ColorContrast") || strings.has_prefix(name,"ColorGamma") {return {1,1,1,1},""}
+    if strings.has_prefix(name,"ColorSaturation") || strings.has_prefix(name,"ColorContrast") || strings.has_prefix(name,"ColorGamma") || strings.has_prefix(name,"ColorGain") {return {1,1,1,1},""}
     return
 }
 
@@ -119,10 +119,12 @@ EXPOSURE_SETTINGS :: []string{
 }
 
 // The parameters of ColorGrade and the settings that give them: the xyz of
-// a Vector4 times its w, or a number.
+// a Vector4 times its w, or a number. The tint, which multiplies the color
+// before its contrast and gamma, is the gain they raise to what multiplies
+// it after them (grade_gain).
 @(private)
 GRADE_PARAMETERS :: [?][2]string{
-    {"saturation","ColorSaturation"},{"contrast","ColorContrast"},{"gamma","ColorGamma"},
+    {"tint","ColorGain"},{"saturation","ColorSaturation"},{"contrast","ColorContrast"},{"gamma","ColorGamma"},
     {"shadows_saturation","ColorSaturationShadows"},{"shadows_contrast","ColorContrastShadows"},{"shadows_gamma","ColorGammaShadows"},
     {"shadows_end","ColorCorrectionShadowsMax"},
     {"midtones_saturation","ColorSaturationMidtones"},{"midtones_contrast","ColorContrastMidtones"},{"midtones_gamma","ColorGammaMidtones"},
@@ -133,7 +135,7 @@ GRADE_PARAMETERS :: [?][2]string{
 // Those the lens plugin translates, through its bridge (unreal_lens): the
 // light the bloom scatters and the vignette.
 LENS_SETTINGS :: []string{
-    "BloomIntensity","BloomGaussianIntensity","Bloom1Tint","Bloom2Tint","Bloom3Tint","Bloom4Tint","Bloom5Tint","Bloom6Tint",
+    "BloomMethod","BloomIntensity","BloomGaussianIntensity","Bloom1Tint","Bloom2Tint","Bloom3Tint","Bloom4Tint","Bloom5Tint","Bloom6Tint",
     "VignetteIntensity",
 }
 
@@ -310,6 +312,7 @@ grade_from :: proc(c:^Context,s:^Post_Settings) -> (layer:render.Post_Process_La
             continue
         }
         p.components,p.value=3,{v.x*v.w,v.y*v.w,v.z*v.w,0}
+        if g[1]=="ColorGain" {p.value=grade_gain(c,s,p.value)}
         identity&&=p.value=={1,1,1,0}
     }
     if identity {return}
@@ -327,6 +330,22 @@ grade_from :: proc(c:^Context,s:^Post_Settings) -> (layer:render.Post_Process_La
     if !asset_write(c,id,"Grade",path,bytes,"ColorGrade") {return}
     append(&c.grades,Grade_Material{parameters,id})
     return {material=id,enabled=true},any
+}
+
+// The tint that gives a gain, which multiplies the color after its contrast
+// k and gamma g: the grade raises the color to k/g, so a gain G after it is
+// a tint G^(g/k) before it, exactly where the shadows, midtones and
+// highlights leave those of the whole image as they are. Without contrast the
+// grade is the same gray at any tint, and the gain is lost.
+@(private)
+grade_gain :: proc(c:^Context,s:^Post_Settings,gain:[4]f64) -> (tint:[4]f64) {
+    k,g:=post_vector(c,s,"ColorContrast"),post_vector(c,s,"ColorGamma")
+    tint={1,1,1,0}
+    for i in 0..<3 {
+        contrast,gamma:=k[i]*k.w,max(g[i]*g.w,0.01)
+        if contrast>1e-3 {tint[i]=gain[i]>0?math.pow(gain[i],gamma/contrast):0}
+    }
+    return
 }
 
 // A ColorGrade material the level wrote, by its parameters.
@@ -386,6 +405,8 @@ post_process_add :: proc(c:^Context,a:int,lens:=false) -> (p:Post_Process,made:b
             if error.code!=.None || v.kind!=.Boolean || !v.boolean {continue}
             setting:=name[len("bOverride_"):]
             if slice.contains(EXPOSURE_SETTINGS,setting) || slice.contains(LIGHT_SETTINGS,setting) || grade_setting(setting) {continue}
+            // Mirai's light bounces as it changes: the dynamic light Unreal computes by any of its methods.
+            if setting=="DynamicGlobalIlluminationMethod" && !strings.has_suffix(chain_enum(&own,setting,""),"None") {continue}
             into:=slice.contains(LENS_SETTINGS,setting)?&lensed:&others
             if !slice.contains(into[:],setting) {append(into,setting)}
         }
