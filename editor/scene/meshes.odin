@@ -457,6 +457,9 @@ mesh_import :: proc(c:^Context,path:string) -> (m:Mesh_Import,ok:bool) {
         if mesh.name==unreal.asset_name(object) {row=i;break}
     }
     if row<0 && len(model.meshes)==1 {row=0}
+    // The model is the outputs' once written.
+    slots:[]importer.Imported_Slot
+    if row>=0 {slots=slice.clone(model.meshes[row].slots,context.temp_allocator)}
     report:importer.Import_Report
     if error.code==.None && c.reads.cook {material_write.built_cook(&c.built,&model,c.options)}
     if error.code==.None {
@@ -474,7 +477,6 @@ mesh_import :: proc(c:^Context,path:string) -> (m:Mesh_Import,ok:bool) {
         return
     }
     m.id=report.mesh_ids[row]
-    slots:=model.meshes[row].slots
     m.slot_ids=make([]u32,len(slots),context.temp_allocator)
     m.slot_materials=make([]base.Asset_Id,len(slots),context.temp_allocator)
     for slot,i in slots {
@@ -650,8 +652,10 @@ package_prefix :: proc(c:^Context,file:string) -> string {
 
 // Writes the model of the package in file as parts of the level: its
 // meshes, materials, textures, skeletons and clips under the folder of the
-// package. The scene places the meshes itself: the package gives no prefab.
-// The report gives their ids by row, in the temp allocator.
+// package, built and put in the store on the job system while the level goes
+// on (importer.output_model_ahead), which takes the model. The scene places
+// the meshes itself: the package gives no prefab. The report gives their ids
+// by row, in the temp allocator, not those of the images.
 model_parts_write :: proc(c:^Context,model:^importer.Imported_Model,file:string) -> (report:importer.Import_Report,error:importer.Error) {
     // The readers name the code by its hash. Now give it its store address.
     for &m in model.materials {
@@ -670,7 +674,7 @@ model_parts_write :: proc(c:^Context,model:^importer.Imported_Model,file:string)
     }
     material_write.names_prefix(model,package_prefix(c,file),context.temp_allocator)
     model.nodes=nil
-    return importer.output_model(&c.outputs,model,context.temp_allocator)
+    return importer.output_model_ahead(&c.outputs,model,context.temp_allocator)
 }
 
 // The file of a package under the mounts of the level, a map's too; "" when
