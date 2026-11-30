@@ -4,6 +4,7 @@ import "core:encoding/endian"
 import "core:math"
 import "core:mem"
 import "mirai:cook/textures"
+import "mirai:std/jobs"
 import "project:plugins/unreal/editor/kraken"
 import unreal "project:plugins/unreal/editor/package"
 
@@ -63,7 +64,7 @@ texture_pack :: proc(p:^unreal.Package,texture:^Texture,allocator:=context.alloc
 // The texels of what texture_pack gave, as texture_build_input makes them,
 // in allocator: an importer.Image_Make. False for bytes that are not that,
 // or that do not decode.
-texture_made :: proc(data:[]u8,allocator:mem.Allocator) -> (made:textures.Source,ok:bool) {
+texture_made :: proc(data:[]u8,allocator:mem.Allocator,_:jobs.Worker_Ref) -> (made:textures.Source,ok:bool) {
     decoder,decoder_error:=kraken.decoder_make(context.temp_allocator)
     if decoder_error!=nil {return}
     defer kraken.decoder_destroy(&decoder)

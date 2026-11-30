@@ -5,6 +5,7 @@ import "core:math"
 import "core:mem"
 import "mirai:cook/textures"
 import "mirai:std/base"
+import "mirai:std/jobs"
 import "project:plugins/unreal/editor/kraken"
 import material "project:plugins/unreal/editor/material"
 import texture "project:plugins/unreal/editor/texture"
@@ -79,9 +80,10 @@ bake_pack :: proc(b:^Builder,g:^material.Graph,image:material.Map_Image,encoding
     return out
 }
 
-// The texels of what bake_pack gave, in allocator: an importer.Image_Make.
+// The texels of what bake_pack gave, in allocator, its rows evaluated on the
+// jobs of worker: an importer.Image_Make.
 // False for bytes that are not that.
-bake_made :: proc(data:[]u8,allocator:mem.Allocator) -> (made:textures.Source,ok:bool) {
+bake_made :: proc(data:[]u8,allocator:mem.Allocator,worker:jobs.Worker_Ref) -> (made:textures.Source,ok:bool) {
     scratch:mem.Dynamic_Arena
     mem.dynamic_arena_init(&scratch)
     defer mem.dynamic_arena_destroy(&scratch)
@@ -147,7 +149,7 @@ bake_made :: proc(data:[]u8,allocator:mem.Allocator) -> (made:textures.Source,ok
         if p==nil {return}
         p^=pixels_of(&source,usage,context.temp_allocator) or_return
     }
-    texels,width,height,_,baked:=material.image_bake(&g,image,encodings,pixels,false,allocator)
+    texels,width,height,_,baked:=material.image_bake(&g,image,encodings,pixels,false,allocator,worker)
     if !baked {return}
     return textures.rgba8(texels,width,height),true
 }
