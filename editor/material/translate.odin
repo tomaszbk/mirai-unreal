@@ -87,6 +87,7 @@ Translated_Material :: struct {
     layers:[]string,             // the landscape layers the graph names
     untranslated:[]Untranslated, // expressions that could not be translated, by class
     notes:[]string,              // what was left out or approximated, and why
+    program_why:string,          // why it is a program, when the standard model cannot hold it
     missing:[]string,            // the object paths of functions and collections it reads that no mount holds
     reads_custom_data:bool,      // PerInstanceCustomData reaches an output: each instance can show another value
     arena:^mem.Dynamic_Arena,
@@ -245,6 +246,7 @@ translate :: proc(lib:^Library,material:Object,options:Options={},allocator:=con
     untranslated_counts(&e,&untranslated)
     t.untranslated=untranslated[:]
     t.notes=e.notes[:]
+    t.program_why=e.program_why
     t.missing=e.missing[:]
     t.reads_custom_data=e.reads_custom_data
     return t,{}
@@ -866,10 +868,11 @@ specular_ior :: proc(s:f32) -> (ior,factor:f32) {
     return (1+r)/(1-r),f0/0.02
 }
 
-// Why the standard model cannot hold the material, for its notes.
+// Why the standard model cannot hold the material: a program holds it, so
+// nothing is lost and it is no note.
 @(private)
 refuse :: proc(e:^Evaluator,what:string) -> bool {
-    note(e,"needs a program: the standard model cannot hold %s",what)
+    if e.program_why=="" {e.program_why=fmt.aprintf("the standard model cannot hold %s",what,allocator=e.notes.allocator)}
     return false
 }
 

@@ -389,11 +389,13 @@ it names). Everything lives in the library's arena.
   0.5; `VertexInterpolator` passes its input, computed per pixel; `TwoSidedSign` is 1 (Mirai flips
   a back face's frame); `CameraVectorWS`, `ReflectionVectorWS` and `Fresnel` take the direction
   toward the eye of the view that draws the point (`view_direction`), as Unreal's; a baked material
-  takes `Fresnel` at normal incidence. `CameraPositionWS` lies along the normal at the depth of the
-  point (`PixelDepth`) and the view and camera spaces of `Transform` look along the inverse normal:
-  a program knows the direction of the eye, not how far it is nor the forward of the view;
-  `EyeAdaptationInverse` is 1 and leaves emission relative to exposure (`Relative`); a sample's mip
-  level and bias are left to Mirai. Additive blend maps directly to `Alpha_Mode.Additive`.
+  takes `Fresnel` at normal incidence. `CameraPositionWS` is the eye (`eye_distance` along
+  `view_direction`), the same at every pixel; the view and camera spaces of `Transform` look along
+  the ray from the eye to the point, their sides along the surface: a program knows the eye, not
+  the forward of the view nor its sides; `EyeAdaptationInverse` is 1 and leaves emission relative
+  to exposure (`Relative`). A sample's mip level (`TMVM_MipLevel`) or bias (`TMVM_MipBias`) is a
+  sample by the derivatives that take it: 2^level texels of the finest, or those of its
+  coordinates times 2^bias. Additive blend maps directly to `Alpha_Mode.Additive`.
 - **Legacy is adapted.** View-dependent relief (`BumpOffset` and the `/Engine`
   `ParallaxOcclusionMapping` function) is the surface without relief: its UVs are the ones it
   receives, without depth displacement or self-shadow. `FuzzyShading`, which lightens a cloth's

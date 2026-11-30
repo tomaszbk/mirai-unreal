@@ -118,6 +118,7 @@ Evaluator :: struct {
     untranslated:map[string]int, // by expression class: those that could not be translated
     counted:map[Object]struct{}, // the expressions untranslated has counted
     notes:[dynamic]string,       // why, and what was approximated
+    program_why:string,          // why the standard model cannot hold the material: what needs a program
     missing:[dynamic]string,     // the object paths of what it reads that could not be read
     names:[dynamic]string,       // of the material functions and collection parameters evaluated, in the order met
     depth:int,
@@ -642,11 +643,7 @@ expression_build :: proc(e:^Evaluator,o:Object,output:i32,scope:i32) -> Value {
         if kind=="MainDirectionalLight" && output!=1 {return untranslated(e,o,"the illuminance of the sun: a Mirai sky sees only its direction")}
         if kind=="SkyAtmosphereLightDirection" && prop_int(o,"LightIndex",0)!=0 {return untranslated(e,o,"a second light of the atmosphere: Mirai has one sun")}
         return nodes(context_value(g,.Sun_Direction,3))
-    case "CameraPositionWS":
-        if e.seen_from_eye {return nodes(world_place(e,.Camera_Position))}
-        // The eye of that view: along the normal, as far as the view sees the point.
-        note(e,"%s is taken at normal incidence: the surface seen head on",object_name(o))
-        return nodes(binary(g,.Add,world_place(e,.World_Position),binary(g,.Mul,context_value(g,.Pixel_Normal,3),context_value(g,.Pixel_Depth,1))))
+    case "CameraPositionWS":return nodes(world_place(e,.Camera_Position))
     case "EyeAdaptationInverse":
         // LightValue·Exposure^-Alpha: with Alpha 1
         // its light value is relative to the exposure, with 0 physical.
@@ -945,8 +942,9 @@ TRANSFORM_TARGETS :: []string{"TRANSFORM_Tangent","TRANSFORM_Local","TRANSFORM_W
     "TRANSFORM_ParticleWorld","TRANSFORM_Instance"}
 
 // A vector from one space to another through the world, by the tangent frame
-// of the surface, the axes of its object or those of the view, which is head
-// on like the rest of what Mirai programs see of it: looking down the normal.
+// of the surface, the axes of its object or those of the view, which looks
+// along the ray from the eye to the point: Mirai programs see the eye, not
+// the forward of the view nor its sides.
 @(private)
 transform_vector :: proc(e:^Evaluator,o:Object,scope:i32) -> Value {
     g:=e.g
@@ -965,8 +963,8 @@ transform_vector :: proc(e:^Evaluator,o:Object,scope:i32) -> Value {
     // Right, up and forward of the view.
     view :: proc(e:^Evaluator,o:Object,t:u32) -> (right,up,forward:u32) {
         g:=e.g
-        note(e,"%s: the view is taken at normal incidence, the surface seen head on",object_name(o))
-        forward=binary(g,.Mul,context_value(g,.Pixel_Normal,3),scalar(g,-1))
+        note(e,"%s: the view looks along the ray from the eye to the point, its sides along the surface",object_name(o))
+        forward=binary(g,.Mul,context_value(g,.Camera_Vector,3),scalar(g,-1))
         right=unary(g,.Normalize,binary(g,.Sub,t,binary(g,.Mul,forward,binary(g,.Dot,t,forward))))
         return right,binary(g,.Cross,forward,right),forward
     }
@@ -1137,9 +1135,6 @@ texture_sample :: proc(e:^Evaluator,o:Object,scope:i32) -> Value {
     if !connected {tex=texture_object(e,o,scope)}
     if tex==NONE {return untranslated(e,o,"it names no texture")}
     mode:=prop_name(o,"MipValueMode","TMVM_None")
-    if mode!="TMVM_None" && mode!="TMVM_Derivative" {
-        note(e,"%s %s: its mip selection (%s) is left to Mirai's",object_class(o),object_name(o),mode)
-    }
     uv,uv_connected:=pin(e,o,"Coordinates",scope)
     if !uv_connected {
         uv=uv_value(e,o,prop_int(o,"ConstCoordinate",0))
@@ -1161,6 +1156,23 @@ texture_sample :: proc(e:^Evaluator,o:Object,scope:i32) -> Value {
         if !dx_connected || !dy_connected {return untranslated(e,o,"it samples by derivatives it is not given")}
         if dx==NONE || dy==NONE {return NO_VALUE}
         result=sample_grad(g,tex,uv,convert(g,dx,2),convert(g,dy,2))
+    } else if mode=="TMVM_MipLevel" || mode=="TMVM_MipBias" {
+        // A level, or a bias over the level the sample would take, as the
+        // derivatives that take it: a level n spans 2^n texels of the finest.
+        value,given:=pin(e,o,"MipValue",scope)
+        if !given {value=scalar(g,f32(prop_int(o,"ConstMipValue",-1)))}
+        if value==NONE {return NO_VALUE}
+        scale:=unary(g,.Exp2,convert(g,value,1))
+        dx,dy:u32
+        if mode=="TMVM_MipLevel" {
+            texel:=binary(g,.Div,scale,texture_size(g,tex))
+            dx=append_values(g,component(g,texel,0),scalar(g,0))
+            dy=append_values(g,scalar(g,0),component(g,texel,1))
+        } else {
+            dx=binary(g,.Mul,derivative(g,.Ddx,uv),scale)
+            dy=binary(g,.Mul,derivative(g,.Ddy,uv),scale)
+        }
+        result=sample_grad(g,tex,uv,dx,dy)
     } else {
         result=sample(g,tex,uv)
     }

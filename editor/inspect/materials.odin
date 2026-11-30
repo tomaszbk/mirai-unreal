@@ -117,7 +117,10 @@ material_inspect :: proc(w:io.Writer,lib:^material.Library,object:material.Objec
 @(private="file")
 material_line :: proc(w:io.Writer,t:^material.Translated_Material,layer,slang:string,report:^Material_Report) {
     kind:="standard"
-    if !material.translated_is_standard(t) {kind=fmt.tprintf("program %s",t.program.name)}
+    if !material.translated_is_standard(t) {
+        kind=fmt.tprintf("program %s",t.program.name)
+        if t.program_why!="" {kind=fmt.tprintf("%s (%s)",kind,t.program_why)}
+    }
     if layer!="" {
         fmt.wprintfln(w,"  layer %s: %s",layer,kind)
     } else {
