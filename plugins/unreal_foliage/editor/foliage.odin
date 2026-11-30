@@ -27,7 +27,7 @@ import physics "plugins:physics/runtime"
 
 Foliage_Options :: struct {
     meshes:[]base.Asset_Id, // the .mesh of each foliage type, in its order; zero for none
-    materials:[][render.MATERIAL_SLOTS]base.Asset_Id, // those the slots of each foliage type override, in its order; none: the mesh's
+    materials:[][unreal_scene.MATERIAL_SLOTS]base.Asset_Id, // those the slots of each foliage type override, in its order; none: the mesh's
     winds:[]Mesh_Wind,      // the wind and flutter of each foliage type (mesh_wind), in its order; none: still
 }
 
@@ -35,7 +35,7 @@ Foliage_Options :: struct {
 Placed_Instance :: struct {
     name:string,
     mesh:base.Asset_Id,
-    materials:[render.MATERIAL_SLOTS]base.Asset_Id, // those its slots override; none: the mesh's
+    materials:[unreal_scene.MATERIAL_SLOTS]base.Asset_Id, // those its slots override; none: the mesh's
     transform:mm.Transform, // in the space of the scene (relative to origin)
     wind,flutter:f32,
     casts_shadow:bool,
@@ -69,7 +69,7 @@ foliage_collect :: proc(out:^Foliage_Result,f:^ufoliage.Foliage,options:Foliage_
         if !scale_valid(placed.scale) {out.dropped+=1;continue}
         mesh:=instance.type<len(options.meshes)?options.meshes[instance.type]:base.Asset_Id{}
         sway:=instance.type<len(options.winds)?options.winds[instance.type]:Mesh_Wind{}
-        materials:=instance.type<len(options.materials)?options.materials[instance.type]:[render.MATERIAL_SLOTS]base.Asset_Id{}
+        materials:=instance.type<len(options.materials)?options.materials[instance.type]:[unreal_scene.MATERIAL_SLOTS]base.Asset_Id{}
         box_center,box_half:=ut.bounds[0],ut.bounds[1]
         collides:=ut.collides && ut.has_bounds && box_half!={}
         append(&out.placed,Placed_Instance{
@@ -97,7 +97,7 @@ scale_valid :: proc "contextless" (s:[3]f32) -> bool {
 Instanced_Type :: struct {
     name:string,
     mesh:base.Asset_Id,
-    materials:[render.MATERIAL_SLOTS]base.Asset_Id, // those its slots override; none: the mesh's
+    materials:[unreal_scene.MATERIAL_SLOTS]base.Asset_Id, // those its slots override; none: the mesh's
     wind,flutter:f32, // that its materials sway its mesh and flutter its leaves with (mesh_wind)
     casts_shadow:bool,
     box_center,box_half:[3]f32, // of the box of its mesh, when it collides; zero half for none
@@ -178,7 +178,7 @@ foliages_translate :: proc(c:^unreal_scene.Context,actors:[]int) -> int {
             for &f in list {
                 if !slice.contains(actors,f.actor) {continue}
                 meshes:=make([]base.Asset_Id,len(f.types),context.temp_allocator)
-                materials:=make([][render.MATERIAL_SLOTS]base.Asset_Id,len(f.types),context.temp_allocator)
+                materials:=make([][unreal_scene.MATERIAL_SLOTS]base.Asset_Id,len(f.types),context.temp_allocator)
                 overrides:=make([][]string,len(f.types),context.temp_allocator)
                 meshes_zone:=unreal_scene.zone_begin(c,"foliage.meshes")
                 for t,i in f.types {
@@ -186,8 +186,8 @@ foliages_translate :: proc(c:^unreal_scene.Context,actors:[]int) -> int {
                     if m,ok:=unreal_scene.mesh_import(c,t.mesh);ok {meshes[i]=m.id}
                     // The component that draws a type holds the materials its slots override.
                     if t.kind!=.Static_Mesh || t.component<0 {continue}
-                    if shown,missing,ok:=instanced_renderer(c,f.actor,t.component);ok {
-                        materials[i]=shown.materials
+                    if _,overridden,missing,ok:=instanced_renderer(c,f.actor,t.component);ok {
+                        materials[i]=overridden
                         if missing {held+=1}
                     }
                     overrides[i]=level.paths_of(c.d,c.d.components[t.component].ref,"OverrideMaterials")
@@ -238,8 +238,12 @@ foliages_translate :: proc(c:^unreal_scene.Context,actors:[]int) -> int {
         e,ok:=unreal_scene.entity_make(c,group,fmt.tprintf("%s|foliage|%d",name,i),p.name,p.transform)
         if !ok {return translated}
         shown:=render.MESH_RENDERER_DEFAULT
-        shown.mesh,shown.materials,shown.shadows=p.mesh,p.materials,p.casts_shadow
+        shown.mesh,shown.shadows=p.mesh,p.casts_shadow
         unreal_scene.component_set(c,e,"Mesh_Renderer",&shown)
+        if p.materials!={} {
+            slots:=render.Material_Slots{materials=p.materials}
+            unreal_scene.component_set(c,e,"Material_Slots",&slots)
+        }
         if p.wind>0 || p.flutter>0 {
             sway:=foliage.Foliage_Sway{wind=p.wind,flutter=p.flutter}
             unreal_scene.component_set(c,e,"Foliage_Sway",&sway)
@@ -258,13 +262,15 @@ foliages_translate :: proc(c:^unreal_scene.Context,actors:[]int) -> int {
 // actor written now. missing: one of those could not be written, and its slot
 // shows the material of the mesh.
 @(private)
-instanced_renderer :: proc(c:^unreal_scene.Context,a,k:int) -> (shown:render.Mesh_Renderer,missing,ok:bool) {
+instanced_renderer :: proc(c:^unreal_scene.Context,a,k:int) -> (shown:render.Mesh_Renderer,materials:[unreal_scene.MATERIAL_SLOTS]base.Asset_Id,missing,ok:bool) {
     clear(&c.held)
-    shown=unreal_scene.mesh_renderer(c,a,k,false) or_return
+    slots:render.Material_Slots
+    shown,slots=unreal_scene.mesh_renderer(c,a,k,false) or_return
+    materials=slots.materials
     for h in c.held {
-        if id,found:=unreal_scene.instanced_material(c,h.path,nil);found {shown.materials[h.row]=id} else {missing=true}
+        if id,found:=unreal_scene.instanced_material(c,h.path,nil);found {materials[h.row]=id} else {missing=true}
     }
-    return shown,missing,true
+    return shown,materials,missing,true
 }
 
 // The batches of the instanced components of the scene (c.instanced): each
@@ -284,7 +290,7 @@ instanced_batches :: proc(c:^unreal_scene.Context,winds:^Winds) -> []Instanced_B
         a,k:=item.actor,item.component
         ref:=d.components[k].ref
         renderer_zone:=unreal_scene.zone_begin(c,"foliage.renderer")
-        shown,missing,ok:=instanced_renderer(c,a,k)
+        shown,overridden,missing,ok:=instanced_renderer(c,a,k)
         unreal_scene.zone_end(renderer_zone)
         if !ok {unread+=1;continue}
         if missing {held+=1}
@@ -296,7 +302,7 @@ instanced_batches :: proc(c:^unreal_scene.Context,winds:^Winds) -> []Instanced_B
         if len(instances.matrices)==0 {continue}
         path:=level.path_of(d,ref,"StaticMesh")
         _,object:=unreal_scene.object_split(path)
-        t:=Instanced_Type{name=unreal.asset_name(object),mesh=shown.mesh,materials=shown.materials,casts_shadow=shown.shadows}
+        t:=Instanced_Type{name=unreal.asset_name(object),mesh=shown.mesh,materials=overridden,casts_shadow=shown.shadows}
         sway:=mesh_wind(c,winds,t.name,path,level.paths_of(d,ref,"OverrideMaterials"))
         t.wind,t.flutter=sway.wind,sway.flutter
         winds_count(winds,sway,len(instances.matrices))

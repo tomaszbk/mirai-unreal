@@ -274,7 +274,7 @@ a_map_becomes_a_scene_of_entities_meshes_lights_and_cameras_in_the_units_of_mira
     testing.expect(t,renderer.shadows,"a mesh without CastShadow casts shadows")
     red_id:base.Asset_Id
     for a in report.imports.assets {if a.kind==asset.KIND_MATERIAL && a.name=="Red/Red" {red_id=a.id}}
-    testing.expect(t,red_id!={} && renderer.materials[0]==red_id,"OverrideMaterials[0] is the material of slot 1, the first")
+    testing.expect(t,red_id!={} && slot_shown(&scene,shown,0)==red_id,"OverrideMaterials[0] is the material of slot 1, the first")
     moss,moss_parent,_:=entity_named(&scene,"Moss")
     testing.expect_value(t,moss_parent,rock)
     moss_local,_:=asset.scene_get(&scene,moss,"Transform",core.Transform)
@@ -401,7 +401,7 @@ a_map_becomes_a_scene_of_entities_meshes_lights_and_cameras_in_the_units_of_mira
     again_shown,_,_:=entity_named(&second,"StaticMeshComponent0")
     again_renderer,_:=asset.scene_get(&second,again_shown,"Mesh_Renderer",render.Mesh_Renderer)
     testing.expect_value(t,again_renderer.mesh,renderer.mesh)
-    testing.expect_value(t,again_renderer.materials[0],renderer.materials[0])
+    testing.expect_value(t,slot_shown(&second,again_shown,0),slot_shown(&scene,shown,0))
 }
 
 // A box of 2 m whose one slot shows the material at path.
@@ -1028,8 +1028,9 @@ a_skeletal_mesh_of_a_level_is_the_skinned_mesh_of_its_import_with_its_overrides 
     renderer,has_renderer:=asset.scene_get(&scene,shown,"Mesh_Renderer",render.Mesh_Renderer)
     testing.expect(t,has_renderer && renderer.mesh==mesh_id,"it draws the skinned mesh")
     // Slot 1 (OverrideMaterials[0]) is the second row of the mesh: its first is the quad's, of material 1.
-    testing.expect_value(t,renderer.materials[1],red_id)
-    testing.expect_value(t,renderer.materials[0],base.Asset_Id{})
+    testing.expect_value(t,slot_shown(&scene,shown,1),red_id)
+    testing.expect_value(t,slot_shown(&scene,shown,0),base.Asset_Id{})
+    testing.expect_value(t,renderer.material,base.Asset_Id{})
     local,_:=asset.scene_get(&scene,shown,"Transform",core.Transform)
     testing.expect(t,close3(local.position,{0,-0.9,0}),"90 cm under the capsule, where its actor is")
     cameras:=0
@@ -1260,7 +1261,7 @@ the_basic_shapes_and_materials_of_an_unmounted_engine_are_primitives_with_the_gr
         if !testing.expectf(t,found,"the actor of the %v is an entity",shape) {continue}
         shown,_:=asset.scene_get(&scene,e,"Mesh_Renderer",render.Mesh_Renderer)
         testing.expectf(t,shown.mesh=={} && shown.shape==shape,"the %v of Unreal's engine is the primitive of Mirai: %v",shape,shown)
-        testing.expectf(t,grid(t,&types,materials,shown.materials[0]),"the %v is drawn with the grid",shape)
+        testing.expectf(t,grid(t,&types,materials,shown.material),"the %v is drawn with the grid",shape)
     }
     testing.expect(t,has_warning(&report,"/Engine/BasicShapes/Cube.Cube","not mounted","Cube"),"the substitute names the shape it stands for")
     testing.expect(t,has_warning(&report,"/Engine/EngineMaterials/M_Paint.M_Paint","grid of Mirai"),"and the material")
@@ -1332,7 +1333,7 @@ instanced_mark :: proc(c:^Context,actors:[]int) -> int {
             e,made:=entity_make(c,0,fmt.tprintf("%s|mark",name),name,{{},1,{1,1,1}})
             if !made {continue}
             shown:render.Mesh_Renderer
-            shown.materials[0],_=instanced_material(c,paths[0],level.instance_custom(instances,i))
+            shown.material,_=instanced_material(c,paths[0],level.instance_custom(instances,i))
             component_set(c,e,"Mesh_Renderer",&shown)
         }
     }
@@ -1364,8 +1365,7 @@ instanced_components_show_the_materials_the_level_keeps_and_the_variants_of_thei
     shown :: proc(scene:^asset.Scene,name:string) -> base.Asset_Id {
         e,_,found:=entity_named(scene,name)
         if !found {return {}}
-        renderer,_:=asset.scene_get(scene,e,"Mesh_Renderer",render.Mesh_Renderer)
-        return renderer.materials[0]
+        return slot_shown(scene,e,0)
     }
     color :: proc(types:^asset.Types,materials:map[base.Asset_Id]string,id:base.Asset_Id) -> (base_color:[3]f32,ok:bool) {
         path:=materials[id] or_return
@@ -1490,4 +1490,14 @@ an_override_that_reads_other_uv_sets_than_the_mesh_holds_is_a_warning :: proc(t:
     defer level_report_destroy(&report)
     testing.expectf(t,has_warning(&report,"/Game/Materials/M_Light.M_Light","UV sets"),"the override that reads set 1 is named: %v",report.imports.warnings)
     testing.expect(t,!has_warning(&report,"M_Red","UV sets"),"one that reads none is not")
+}
+
+// The material an entity shows in a slot over the one its mesh came with:
+// that of its Material_Slots, else the one of its renderer.
+@(private="file")
+slot_shown :: proc(scene:^asset.Scene,e:base.Entity_Id,row:int) -> base.Asset_Id {
+    slots,_:=asset.scene_get(scene,e,"Material_Slots",render.Material_Slots)
+    if slots.materials[row]!={} {return slots.materials[row]}
+    renderer,_:=asset.scene_get(scene,e,"Mesh_Renderer",render.Mesh_Renderer)
+    return renderer.material
 }

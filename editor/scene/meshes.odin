@@ -21,17 +21,22 @@ import "mirai:std/base"
 // of its own package: the same assets mirai import gives that package, kept
 // where an earlier import of it put them.
 
+// The slots of a mesh an entity may override: those of a render.Material_Slots.
+MATERIAL_SLOTS :: asset.MESH_MAX_SLOTS
+
 // The mesh of a StaticMeshComponent or SkeletalMeshComponent, with the
-// materials its slots override: OverrideMaterials by Unreal's index, which is
-// the id of the slot less one. One for a slot the mesh does not draw is
-// nothing, as in Unreal. A skeletal mesh is drawn at its bind pose by the
-// entity of its component, as the prefab of its import draws it.
+// materials its slots override in a Material_Slots: OverrideMaterials by
+// Unreal's index, which is the id of the slot less one. One for a slot the
+// mesh does not draw is nothing, as in Unreal. A skeletal mesh is drawn at
+// its bind pose by the entity of its component, as the prefab of its import
+// draws it.
 @(private)
 mesh_add :: proc(c:^Context,a,k:int,skeletal:bool) -> bool {
     clear(&c.held)
-    shown:=mesh_renderer(c,a,k,skeletal) or_return
+    shown,slots:=mesh_renderer(c,a,k,skeletal) or_return
     e:=component_entity(c,a,k) or_return
     if !component_set(c,e,"Mesh_Renderer",&shown) {return false}
+    if slots!={} && !component_set(c,e,"Material_Slots",&slots) {return false}
     for h in c.held {append(&c.variant_uses,Variant_Use{e,c.section,h.row,h.path})}
     if skeletal {animation_play(c,a,k,e)}
     component_translate(c,a,k,e)
@@ -112,12 +117,25 @@ variants_finish :: proc(c:^Context) {
             if use_rows[i]<0 {continue}
             use:=c.variant_uses[u]
             section_use(c,use.section)
-            shown,has:=asset.scene_get(c.scene,use.entity,"Mesh_Renderer",render.Mesh_Renderer)
-            if !has {continue}
-            shown.materials[use.row]=ids[use_rows[i]]
-            component_set(c,use.entity,"Mesh_Renderer",&shown)
+            slot_material_set(c,use.entity,use.row,ids[use_rows[i]])
         }
     }
+}
+
+// Gives an entity the material a slot of its mesh shows over the mesh's, or
+// the one its shape shows.
+@(private)
+slot_material_set :: proc(c:^Context,e:base.Entity_Id,row:int,id:base.Asset_Id) {
+    shown,has:=asset.scene_get(c.scene,e,"Mesh_Renderer",render.Mesh_Renderer)
+    if !has || row<0 || row>=MATERIAL_SLOTS {return}
+    if shown.mesh=={} {
+        shown.material=id
+        component_set(c,e,"Mesh_Renderer",&shown)
+        return
+    }
+    slots,_:=asset.scene_get(c.scene,e,"Material_Slots",render.Material_Slots)
+    slots.materials[row]=id
+    component_set(c,e,"Material_Slots",&slots)
 }
 
 // A material the level keeps inside an actor is named after the objects that
@@ -139,7 +157,7 @@ slot_material_paths :: proc(c:^Context,k:int) -> []string {
     m,_:=mesh_import(c,mesh_path)
     own:=mesh_slot_paths(c,mesh_path,false)
     overrides:=level.paths_of(d,ref,"OverrideMaterials")
-    paths:=make([]string,min(len(m.slot_ids),render.MATERIAL_SLOTS),context.temp_allocator)
+    paths:=make([]string,min(len(m.slot_ids),MATERIAL_SLOTS),context.temp_allocator)
     for &path,row in paths {
         index:=int(m.slot_ids[row])-1
         if index>=0 && index<len(overrides) && overrides[index]!="" {path=overrides[index]} else if index>=0 && index<len(own) {path=own[index]}
@@ -225,10 +243,12 @@ custom_reads :: proc(c:^Context,path:string) -> bool {
     return reads
 }
 
-// What the entity of a mesh component draws: its mesh, imported once, and the
-// materials its slots override. A material the level keeps inside an actor
-// is written at its end: the slots that name one are in c.held.
-mesh_renderer :: proc(c:^Context,a,k:int,skeletal:bool) -> (shown:render.Mesh_Renderer,ok:bool) {
+// What the entity of a mesh component draws: its mesh, imported once, and in
+// slots the materials its slots override, zero for one that shows the
+// mesh's; a shape shows the one it overrides as the material of its
+// renderer. A material the level keeps inside an actor is written at its
+// end: the slots that name one are in c.held.
+mesh_renderer :: proc(c:^Context,a,k:int,skeletal:bool) -> (shown:render.Mesh_Renderer,slots:render.Material_Slots,ok:bool) {
     d:=c.d
     ref:=d.components[k].ref
     shown.shadows=casts_shadows(d,ref)
@@ -252,14 +272,14 @@ mesh_renderer :: proc(c:^Context,a,k:int,skeletal:bool) -> (shown:render.Mesh_Re
         if !imported_mesh {return}
         shown.mesh=m.id
     }
-    overridden:[render.MATERIAL_SLOTS]bool
+    overridden:[MATERIAL_SLOTS]bool
     for override,index in level.paths_of(d,ref,"OverrideMaterials") {
         if override=="" {continue}
         row,found:=slice.linear_search(m.slot_ids,u32(index+1))
         if !found {continue}
 
-        if row>=render.MATERIAL_SLOTS {
-            warn(c,"%s: %s overrides the material of slot %d, past the %d a Mesh_Renderer holds",d.actors[a].label,d.components[k].name,index,render.MATERIAL_SLOTS)
+        if row>=MATERIAL_SLOTS {
+            warn(c,"%s: %s overrides the material of slot %d, past the %d a Material_Slots holds",d.actors[a].label,d.components[k].name,index,MATERIAL_SLOTS)
             continue
         }
         // One the level keeps inside an actor, and the grid that stands for one of the engine
@@ -276,11 +296,11 @@ mesh_renderer :: proc(c:^Context,a,k:int,skeletal:bool) -> (shown:render.Mesh_Re
         if held,reads:=material_uv_sets(c,own_path),material_uv_sets(c,override);!uasset.uv_sets_agree(held,reads) {
             warn(c,"%s: %s shows %s on slot %d of %s, which reads the UV sets %v where the mesh holds %v for %s: it samples other coordinates than in Unreal",d.actors[a].label,d.components[k].name,override,index,path,reads,uasset.uv_sets_held(held),own_path)
         }
-        shown.materials[row]=id
+        if shown.mesh=={} {shown.material=id} else {slots.materials[row]=id}
         overridden[row]=true
     }
     if shown.shape!=.None && !overridden[0] {append(&c.held,Held_Slot{0,BASIC_SHAPE_MATERIAL})}
-    return shown,true
+    return shown,slots,true
 }
 
 // Whether a mesh component casts shadows: not when CastShadow or

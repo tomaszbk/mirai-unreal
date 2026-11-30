@@ -28,7 +28,7 @@ import pcg "plugins:pcg/runtime"
 // What a variety shows.
 Grass_Look :: struct {
     mesh:base.Asset_Id,
-    materials:[render.MATERIAL_SLOTS]base.Asset_Id, // those its slots override; none: the mesh's
+    materials:[unreal_scene.MATERIAL_SLOTS]base.Asset_Id, // those its slots override; none: the mesh's
     wind,flutter:f32, // that its materials sway its mesh and flutter its leaves with (mesh_wind)
 }
 
@@ -309,7 +309,7 @@ grass_look :: proc(c:^unreal_scene.Context,v:material.Grass_Variety,winds:^Winds
     for path,index in v.materials {
         if path=="" {continue}
         row,found:=slice.linear_search(m.slot_ids,u32(index+1))
-        if !found || row>=render.MATERIAL_SLOTS {continue}
+        if !found || row>=unreal_scene.MATERIAL_SLOTS {continue}
         if id,imported:=unreal_scene.material_import(c,path);imported && (row>=len(m.slot_materials) || id!=m.slot_materials[row]) {look.materials[row]=id}
     }
     return

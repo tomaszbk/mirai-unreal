@@ -225,7 +225,8 @@ foliage_of_a_type_shows_the_materials_its_component_overrides :: proc(t:^testing
         if e.parent!=group {continue}
         placed+=1
         shown,has:=asset.scene_get(&scene,e.id,"Mesh_Renderer",render.Mesh_Renderer)
-        testing.expectf(t,has && shown.mesh!={} && shown.materials[0]==wind_id,"%s shows M_Wind, %v: %v",e.name,wind_id,shown.materials[0])
+        slots,_:=asset.scene_get(&scene,e.id,"Material_Slots",render.Material_Slots)
+        testing.expectf(t,has && shown.mesh!={} && slots.materials[0]==wind_id,"%s shows M_Wind, %v: %v",e.name,wind_id,slots.materials[0])
         sway,swaying:=asset.scene_get(&scene,e.id,"Foliage_Sway",foliage.Foliage_Sway)
         testing.expectf(t,swaying && sway.wind>0,"%s sways as M_Wind sways it: %v",e.name,sway)
     }
