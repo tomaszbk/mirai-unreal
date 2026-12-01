@@ -401,7 +401,7 @@ skeletal_description_build :: proc(p:^unreal.Package,v:Versions,mesh:^Skeletal_M
 
     degenerate:=degenerates_remove(&g,{},scratch)
     if len(g.triangle_section)==0 {return {.Unsupported_Value,base,"the source model has no triangle with area"}}
-    normals_make(&g,mesh.build,scratch)
+    if !normals_make(&g,mesh.build,scratch) {return {.Out_Of_Memory,base,"the normals of the mesh"}}
     // The material of each polygon group by its imported slot name; when the
     // first group names none, the groups keep their own numbers, as in Unreal.
     groups:=len(g.sections)

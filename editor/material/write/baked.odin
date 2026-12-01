@@ -5,6 +5,7 @@ import "core:math"
 import "core:mem"
 import "mirai:cook/textures"
 import "mirai:std/base"
+import "mirai:std/jobs"
 import "project:plugins/unreal/editor/kraken"
 import material "project:plugins/unreal/editor/material"
 import texture "project:plugins/unreal/editor/texture"
@@ -79,9 +80,10 @@ bake_pack :: proc(b:^Builder,g:^material.Graph,image:material.Map_Image,encoding
     return out
 }
 
-// The texels of what bake_pack gave, in allocator: an importer.Image_Make.
+// The texels of what bake_pack gave, in allocator, its rows evaluated on the
+// jobs of worker: an importer.Image_Make.
 // False for bytes that are not that.
-bake_made :: proc(data:[]u8,allocator:mem.Allocator) -> (made:textures.Source,ok:bool) {
+bake_made :: proc(data:[]u8,allocator:mem.Allocator,worker:jobs.Worker_Ref) -> (made:textures.Source,ok:bool) {
     scratch:mem.Dynamic_Arena
     mem.dynamic_arena_init(&scratch)
     defer mem.dynamic_arena_destroy(&scratch)
@@ -144,19 +146,23 @@ bake_made :: proc(data:[]u8,allocator:mem.Allocator) -> (made:textures.Source,ok
         source,usage,error:=texture.made_decode(packed,&decoder,context.temp_allocator)
         if error.code!=.None || source.cube || source.layers>1 {continue}
         p=new(material.Pixels,context.temp_allocator)
-        p^=pixels_of(&source,usage,context.temp_allocator)
+        if p==nil {return}
+        p^=pixels_of(&source,usage,context.temp_allocator) or_return
     }
-    texels,width,height,_,baked:=material.image_bake(&g,image,encodings,pixels,false,allocator)
+    texels,width,height,_,baked:=material.image_bake(&g,image,encodings,pixels,false,allocator,worker)
     if !baked {return}
     return textures.rgba8(texels,width,height),true
 }
 
 // A texture as Unreal's sampler reads it, from its texels and the use Unreal
 // gives it: linear values, or a normal map unpacked to -1..1 with its Z rebuilt.
+// False when allocator has no memory for it.
 @(private)
-pixels_of :: proc(from:^textures.Source,usage:texture.Usage,allocator:mem.Allocator) -> material.Pixels {
+pixels_of :: proc(from:^textures.Source,usage:texture.Usage,allocator:mem.Allocator) -> (pixels:material.Pixels,ok:bool) {
     count:=from.width*from.height
-    pixels:=material.Pixels{from.width,from.height,make([][4]f32,count,allocator)}
+    texels,no_room:=make([][4]f32,count,allocator)
+    if no_room!=nil {return}
+    pixels={from.width,from.height,texels}
     transfer:=textures.transfer_make(usage==.Color && !textures.source_hdr(from.format))
     for i in 0..<count {
         texel:=textures.texel_read(from.texels,from.format,i,&transfer)
@@ -169,5 +175,5 @@ pixels_of :: proc(from:^textures.Source,usage:texture.Usage,allocator:mem.Alloca
         }
         pixels.texels[i]=texel
     }
-    return pixels
+    return pixels,true
 }

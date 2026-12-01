@@ -855,9 +855,10 @@ current (`importer.outputs_current`: the writer keeps them all), in jobs while t
 translated, in the order the translation asks for them: of each scene, its actors' meshes and then
 the instanced components, if a translator takes them. After a component's mesh go the materials from
 other packages that it overrides: a job translates them, builds their images in the level's
-`Builder`, where the translation finds them, and their textures. The translation writes each one,
-with its ids, when it reaches it, one after another: what is written is the same as without
-read-ahead.
+`Builder`, where the translation finds them, and their textures. The translation gives each one
+its ids when it reaches it, one after another, and goes on while a job builds its textures and
+meshes and puts them in the store (`importer.output_model_ahead`); the outputs are taken and
+recorded in the same order by a later call: what is written is the same as without read-ahead.
 
 - **Each texture is built once per import.** The same image with the same build options is in
   every package that shows its material: the first model that builds it (a package read ahead, a

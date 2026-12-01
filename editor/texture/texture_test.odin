@@ -690,7 +690,7 @@ texture_color_adjustments_and_made_pack :: proc(t:^testing.T) {
             p,_:=unreal.package_open(bytes)
             packed,pack_err:=texture_pack(&p,&source,context.temp_allocator)
             if testing.expect_value(t,pack_err.code,unreal.Error_Code.None) {
-                made,made_ok:=texture_made(packed,context.temp_allocator)
+                made,made_ok:=texture_made(packed,context.temp_allocator,{})
                 testing.expectf(t,made_ok && string(made.texels)==string(input.source.texels),"%s made round-trip",c.label)
             }
             unreal.package_destroy(&p)
@@ -711,12 +711,12 @@ texture_color_adjustments_and_made_pack :: proc(t:^testing.T) {
     pack0,_:=texture_pack(&p0,&s0,context.temp_allocator)
     pack1,_:=texture_pack(&p1,&s1,context.temp_allocator)
     testing.expect(t,string(pack0)!=string(pack1),"adjustments change the texture_pack cache key")
-    _,trunc_ok:=texture_made(pack1[:len(pack1)-10],context.temp_allocator)
+    _,trunc_ok:=texture_made(pack1[:len(pack1)-10],context.temp_allocator,{})
     testing.expect(t,!trunc_ok,"truncated packed adjustments are refused")
     nan_pack:=make([]u8,len(pack1),context.temp_allocator)
     copy(nan_pack,pack1)
     adj_offset:=len(nan_pack)-len(bgra)-MADE_ADJUSTMENTS_BYTES
     endian.put_u32(nan_pack[adj_offset:],.Little,0x7fc00000) // quiet NaN in brightness
-    _,nan_ok:=texture_made(nan_pack,context.temp_allocator)
+    _,nan_ok:=texture_made(nan_pack,context.temp_allocator,{})
     testing.expect(t,!nan_ok,"NaN in packed adjustments is refused")
 }

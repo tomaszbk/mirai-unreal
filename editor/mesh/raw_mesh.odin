@@ -48,11 +48,14 @@ raw_mesh_read :: proc(bytes:[]u8,base:i64,mesh:^Static_Mesh,g:^Gather,scratch:me
     }
     for uv in uvs[1:] {if !sized(uv,corners) {return {.Malformed,base,"raw mesh texture coordinates do not match its wedges"}}}
 
-    face_material:=make([]i32,faces,scratch)
+    oom:=unreal.Error{.Out_Of_Memory,base,"raw mesh"}
+    face_material,face_error:=make([]i32,faces,scratch)
+    if face_error!=nil {return oom}
     for &material,face in face_material {material=transmute(i32)u32_at(materials.data,face*4)}
     if version<RAW_MESH_COMPACTED {
         // The materials faces use, in order, numbered from 0.
-        used:=slice.clone(face_material,scratch)
+        used,used_error:=slice.clone(face_material,scratch)
+        if used_error!=nil {return oom}
         slice.sort(used)
         unique:=slice.unique(used)
         for &material in face_material {
@@ -61,26 +64,27 @@ raw_mesh_read :: proc(bytes:[]u8,base:i64,mesh:^Static_Mesh,g:^Gather,scratch:me
         }
     }
 
-    g.smoothing=make([]u32,faces,scratch)
+    smoothing_error:mem.Allocator_Error
+    if g.smoothing,smoothing_error=make([]u32,faces,scratch);smoothing_error!=nil {return oom}
     for &mask,face in g.smoothing {mask=u32_at(smoothing.data,face*4)}
-    resize(&g.positions,positions.count)
+    if resize(&g.positions,positions.count)!=nil {return oom}
     for &p,i in g.positions {p=vector3_at(positions.data,i)}
     g.uv_count=0
     for uv in uvs {if uv.count==corners {g.uv_count+=1}}
-    gather_corners(g,corners,colors.count>0)
+    if !gather_corners(g,corners,colors.count>0) {return oom}
 
     // One polygon group per material, in the order faces first use them, named as Unreal names them.
     group_of:=make(map[i32]u32,scratch)
     for material in face_material {
         if material in group_of {continue}
-        group_of[material]=u32(len(g.sections))
+        if _,e:=map_insert(&group_of,material,u32(len(g.sections)));e!=nil {return oom}
         name:string
         if material>=0 && int(material)<len(mesh.materials) {name=mesh.materials[material].imported_name}
         if name=="" {name=name_slot(int(material),g.allocator)} else {name=clone(name,g.allocator)}
-        append(&g.group_ids,i32(len(g.sections)))
-        append(&g.sections,Section{name=name})
+        if _,e:=append(&g.group_ids,i32(len(g.sections)));e!=nil {delete(name,g.allocator);return oom}
+        if _,e:=append(&g.sections,Section{name=name});e!=nil {delete(name,g.allocator);return oom}
     }
-    resize(&g.triangle_section,faces)
+    if resize(&g.triangle_section,faces)!=nil {return oom}
     for material,face in face_material {g.triangle_section[face]=group_of[material]}
     for corner in 0..<corners {
         vertex:=u32_at(wedges.data,corner*4)

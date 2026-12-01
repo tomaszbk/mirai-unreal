@@ -69,13 +69,15 @@ Gather :: struct {
     hard:map[[2]u32]bool,    // MeshDescription: the hard edges, by their vertices
 }
 
+// The rows of corners corners; false without memory for them.
 @(private)
-gather_corners :: proc(g:^Gather,corners:int,colors:bool) {
-    resize(&g.corner_vertex,corners)
-    resize(&g.normal,corners)
-    resize(&g.tangent,corners)
-    if colors {resize(&g.color,corners)}
-    for channel in 0..<g.uv_count {resize(&g.uvs[channel],corners)}
+gather_corners :: proc(g:^Gather,corners:int,colors:bool) -> bool {
+    if resize(&g.corner_vertex,corners)!=nil || resize(&g.normal,corners)!=nil || resize(&g.tangent,corners)!=nil {return false}
+    if colors && resize(&g.color,corners)!=nil {return false}
+    for channel in 0..<g.uv_count {
+        if resize(&g.uvs[channel],corners)!=nil {return false}
+    }
+    return true
 }
 
 // Decodes the payload mesh_read found and builds it as Unreal does: the
@@ -110,7 +112,7 @@ mesh_decode :: proc(p:^unreal.Package,mesh:^Static_Mesh,decoder:^kraken.Decoder=
     defer mirai_base.profile_end(normals_zone)
     out.degenerate=degenerates_remove(&g,mesh.build,scratch)
     if len(g.triangle_section)==0 {error={.Unsupported_Value,base,"the source model has no triangle with area"};return}
-    normals_make(&g,mesh.build,scratch)
+    if !normals_make(&g,mesh.build,scratch) {error={.Out_Of_Memory,base,"the normals of the mesh"};return}
     build_scale(&g,mesh.build)
     sections_resolve(&g,mesh)
     gather_finish(&g,&out)
@@ -163,7 +165,8 @@ gather_destroy :: proc(g:^Gather) {
 description_gather :: proc(t:^Topology,v:Versions,g:^Gather,scratch:mem.Allocator,base:i64) -> unreal.Error {
     positions:=attribute_find(&t.vertices,.Vector3,"Position ","Position")
     if positions==nil || positions.extent!=1 {return {.Malformed,base,"mesh description has no vertex positions"}}
-    resize(&g.positions,t.vertices.count)
+    oom:=unreal.Error{.Out_Of_Memory,base,"mesh description"}
+    if resize(&g.positions,t.vertices.count)!=nil {return oom}
     for &p,id in g.positions {p=attribute_floats(positions,v,0,id,3)}
     for p in g.positions {if !finite(p) {return {.Malformed,base,"mesh description has a position that is not finite"}}}
 
@@ -177,13 +180,15 @@ description_gather :: proc(t:^Topology,v:Versions,g:^Gather,scratch:mem.Allocato
 
     // Polygon groups in the order of their ids: the sections of the build.
     names:=attribute_find(&t.groups,.Name,"ImportedMaterialSlotName")
-    section_of:=make([]i32,t.groups.count,scratch)
+    section_of,section_error:=make([]i32,t.groups.count,scratch)
+    if section_error!=nil {return oom}
     for id in 0..<t.groups.count {
         section_of[id]= -1
         if !id_used(t.groups.words,t.groups.count,id) {continue}
         section_of[id]=i32(len(g.sections))
-        append(&g.sections,Section{name=clone(attribute_name(names,id),g.allocator)})
-        append(&g.group_ids,i32(id))
+        name:=clone(attribute_name(names,id),g.allocator)
+        if _,e:=append(&g.sections,Section{name=name});e!=nil {delete(name,g.allocator);return oom}
+        if _,e:=append(&g.group_ids,i32(id));e!=nil {return oom}
     }
 
     triangles:[dynamic][3]i32
@@ -196,26 +201,25 @@ description_gather :: proc(t:^Topology,v:Versions,g:^Gather,scratch:mem.Allocato
         if corners==nil || corners.extent!=3 || groups==nil {return {.Malformed,base,"mesh description has no triangle topology"}}
         for id in 0..<t.triangles.count {
             if !id_used(t.triangles.words,t.triangles.count,id) {continue}
-            append(&triangles,[3]i32{attribute_int(corners,v,id,0),attribute_int(corners,v,id,1),attribute_int(corners,v,id,2)})
-            append(&triangle_groups,attribute_int(groups,v,id))
+            if _,e:=append(&triangles,[3]i32{attribute_int(corners,v,id,0),attribute_int(corners,v,id,1),attribute_int(corners,v,id,2)});e!=nil {return oom}
+            if _,e:=append(&triangle_groups,attribute_int(groups,v,id));e!=nil {return oom}
         }
     } else if v.editor<EDITOR_TRIANGLES {
         for instances,polygon in t.polygon_instances {
             if !id_used(t.polygons.words,t.polygons.count,polygon) {continue}
             if len(instances)<3*4 {return {.Malformed,base,"mesh description polygon has fewer than three corners"}}
-            polygon_fan(instances,t.polygon_group[polygon],&triangles,&triangle_groups)
+            if !polygon_fan(instances,t.polygon_group[polygon],&triangles,&triangle_groups) {return oom}
         }
     } else {
         for polygon,i in t.triangle_polygon {
             if polygon<0 || int(polygon)>=len(t.polygon_group) {return {.Malformed,base,"mesh description triangle names a polygon it does not have"}}
-            append(&triangles,t.triangle_corners[i])
-            append(&triangle_groups,t.polygon_group[polygon])
+            if _,e:=append(&triangles,t.triangle_corners[i]);e!=nil {return oom}
+            if _,e:=append(&triangle_groups,t.polygon_group[polygon]);e!=nil {return oom}
         }
     }
 
-    gather_corners(g,len(triangles)*3,colors!=nil)
-    resize(&g.corner_instance,len(triangles)*3)
-    resize(&g.triangle_section,len(triangles))
+    if !gather_corners(g,len(triangles)*3,colors!=nil) {return oom}
+    if resize(&g.corner_instance,len(triangles)*3)!=nil || resize(&g.triangle_section,len(triangles))!=nil {return oom}
     for corners,triangle in triangles {
         group:=triangle_groups[triangle]
         if group<0 || int(group)>=len(section_of) || section_of[group]<0 {return {.Malformed,base,"mesh description triangle names a polygon group it does not have"}}
@@ -241,7 +245,7 @@ description_gather :: proc(t:^Topology,v:Versions,g:^Gather,scratch:mem.Allocato
         if !id_used(t.edges.words,t.edges.count,id) || !attribute_bool(hard,v,id) {continue}
         pair:[2]i32
         if new_format(v) {pair={attribute_int(edge_vertices,v,id,0),attribute_int(edge_vertices,v,id,1)}} else {pair=t.edge_vertices[id]}
-        g.hard[edge_key(u32(pair[0]),u32(pair[1]))]=true
+        if _,e:=map_insert(&g.hard,edge_key(u32(pair[0]),u32(pair[1])),true);e!=nil {return oom}
     }
     return {}
 }
@@ -251,22 +255,22 @@ description_gather :: proc(t:^Topology,v:Versions,g:^Gather,scratch:mem.Allocato
 // clipping before the vertex positions are in: no ear
 // passes its tests and every one is forced, which leaves the fan about the
 // second corner; a polygon of three corners stays as it is. instances holds
-// the vertex instance of each corner, i32 each.
+// the vertex instance of each corner, i32 each. False without memory for them.
 @(private)
-polygon_fan :: proc(instances:[]u8,group:i32,triangles:^[dynamic][3]i32,groups:^[dynamic]i32) {
+polygon_fan :: proc(instances:[]u8,group:i32,triangles:^[dynamic][3]i32,groups:^[dynamic]i32) -> bool {
     corner :: proc(instances:[]u8,at:int) -> i32 {return transmute(i32)u32_at(instances,at*4)}
+    add :: proc(triangles:^[dynamic][3]i32,groups:^[dynamic]i32,triangle:[3]i32,group:i32) -> bool {
+        _,a:=append(triangles,triangle)
+        _,b:=append(groups,group)
+        return a==nil && b==nil
+    }
     count:=len(instances)/4
-    if count==3 {
-        append(triangles,[3]i32{corner(instances,0),corner(instances,1),corner(instances,2)})
-        append(groups,group)
-        return
-    }
-    append(triangles,[3]i32{corner(instances,count-1),corner(instances,0),corner(instances,1)})
-    append(groups,group)
+    if count==3 {return add(triangles,groups,{corner(instances,0),corner(instances,1),corner(instances,2)},group)}
+    add(triangles,groups,{corner(instances,count-1),corner(instances,0),corner(instances,1)},group) or_return
     for ear:=count-1;ear>=3;ear-=1 {
-        append(triangles,[3]i32{corner(instances,ear-1),corner(instances,ear),corner(instances,1)})
-        append(groups,group)
+        add(triangles,groups,{corner(instances,ear-1),corner(instances,ear),corner(instances,1)},group) or_return
     }
+    return true
 }
 
 // A color quantized to sRGB: what the build writes into the vertex buffer.
@@ -343,11 +347,12 @@ triangles_keep :: proc(g:^Gather,keep:[]bool) -> int {
 // soft edges (all of them with bRecomputeNormals, else those without one).
 // Corners at the same point blend, as Unreal blends overlapping corners. A
 // corner whose normal is made takes a MikkTSpace tangent too, as all do
-// when the build makes its tangents.
+// when the build makes its tangents. False when scratch has no memory for it.
 @(private)
-normals_make :: proc(g:^Gather,build:Build_Settings,scratch:mem.Allocator) {
+normals_make :: proc(g:^Gather,build:Build_Settings,scratch:mem.Allocator) -> bool {
     corners:=len(g.corner_vertex)
-    made:=make([]bool,corners,scratch)
+    made,made_error:=make([]bool,corners,scratch)
+    if made_error!=nil {return false}
     any_made:=false
     for &n,corner in g.normal {
         length:=linalg.length(n)
@@ -357,10 +362,12 @@ normals_make :: proc(g:^Gather,build:Build_Settings,scratch:mem.Allocator) {
     }
     if any_made {
         // Points by position: the welded vertex of every corner.
-        point_of:=make([]u32,len(g.positions),scratch)
-        geom.positions_weld(g.positions[:],0,point_of)
+        point_of,point_error:=make([]u32,len(g.positions),scratch)
+        if point_error!=nil {return false}
+        if geom.positions_weld(g.positions[:],0,point_of)==0 && len(g.positions)>0 {return false}
         // Corners joined across soft edges: union-find over the corners.
-        parent:=make([]u32,corners,scratch)
+        parent,parent_error:=make([]u32,corners,scratch)
+        if parent_error!=nil {return false}
         for &value,i in parent {value=u32(i)}
         find :: proc(parent:[]u32,i:u32) -> u32 {
             root:=i
@@ -369,7 +376,8 @@ normals_make :: proc(g:^Gather,build:Build_Settings,scratch:mem.Allocator) {
             return root
         }
         Half_Edge :: struct {key:[2]u32,corner:u32}
-        edges:=make([]Half_Edge,corners,scratch)
+        edges,edges_error:=make([]Half_Edge,corners,scratch)
+        if edges_error!=nil {return false}
         for corner in 0..<corners {
             next:=corner-corner%3+(corner%3+1)%3
             edges[corner]={edge_key(point_of[g.corner_vertex[corner]],point_of[g.corner_vertex[next]]),u32(corner)}
@@ -395,7 +403,8 @@ normals_make :: proc(g:^Gather,build:Build_Settings,scratch:mem.Allocator) {
             }
             first=last
         }
-        sums:=make([][3]f32,corners,scratch)
+        sums,sums_error:=make([][3]f32,corners,scratch)
+        if sums_error!=nil {return false}
         for triangle in 0..<len(g.triangle_section) {
             p:[3][3]f32
             for k in 0..<3 {p[k]=g.positions[g.corner_vertex[triangle*3+k]]}
@@ -428,6 +437,7 @@ normals_make :: proc(g:^Gather,build:Build_Settings,scratch:mem.Allocator) {
         }
         tangent={t.x/length,t.y/length,t.z/length,tangent.w<0?-1:1}
     }
+    return true
 }
 
 // Whether the triangles of two corners whose half-edges share a pair of points
