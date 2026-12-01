@@ -144,9 +144,9 @@ a_picked_map_downloads_only_itself_and_what_it_reads :: proc(t:^testing.T) {
         {"Pack/Content/Notes/small.txt",transmute([]u8)string("bc")},
     }
     served:=temp_folder("served")
-    defer base.remove_all(served)
+    defer os.remove_all(served)
     target:=temp_folder("target")
-    defer base.remove_all(target)
+    defer os.remove_all(target)
     bytes:=build_write(served,files)
     progress:Progress
     b:=Build{base=file_url(served),staging=temp_folder("staging"),progress=&progress}
@@ -193,7 +193,7 @@ a_picked_map_downloads_only_itself_and_what_it_reads :: proc(t:^testing.T) {
 @(test)
 a_manifest_or_a_chunk_that_is_wrong_is_refused :: proc(t:^testing.T) {
     served:=temp_folder("hostile")
-    defer base.remove_all(served)
+    defer os.remove_all(served)
     bytes:=build_write(served,{{"Content/a.txt",transmute([]u8)string("hello")},{"Content/b.txt",transmute([]u8)string("bye")}})
     m,problem:=manifest_parse(bytes,context.temp_allocator)
     if !testing.expect_value(t,problem,"") {return}
@@ -275,7 +275,7 @@ a_zip_unpacks_stored_and_deflated_files :: proc(t:^testing.T) {
     hello:=transmute([]u8)string("hello")
     raw:=HELLO_ZLIB
     folder:=temp_folder("zip")
-    defer base.remove_all(folder)
+    defer os.remove_all(folder)
     archive:=path_join({folder,"a.zip"},context.temp_allocator)
     out:=path_join({folder,"out"},context.temp_allocator)
     _=os.write_entire_file(archive,zip({{"model/rock.glb",hello,hello,0},{"model/textures/",nil,nil,0},{"model/rock.txt",hello,raw[2:len(raw)-4],8}}))

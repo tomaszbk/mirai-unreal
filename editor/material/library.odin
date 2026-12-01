@@ -41,7 +41,7 @@ Object :: struct {pkg:^Opened,export:int}
 library_init :: proc(lib:^Library,mounts:[]unreal.Source_Mount,allocator:=context.allocator,limits:=unreal.DEFAULT_LIMITS,plugins_pending:=false) {
     lib^={limits=limits,plugins_pending=plugins_pending}
     mem.dynamic_arena_init(&lib.arena,allocator,allocator,block_size=1<<20,out_band_size=1<<20)
-    lib.allocator=base.dynamic_arena_allocator(&lib.arena)
+    lib.allocator=mem.dynamic_arena_allocator(&lib.arena)
     lib.mounts=make([]unreal.Source_Mount,len(mounts),lib.allocator)
     for mount,i in mounts {lib.mounts[i]={strings.clone(mount.package_prefix,lib.allocator),strings.clone(mount.directory,lib.allocator)}}
     lib.packages.allocator=lib.allocator

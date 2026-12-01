@@ -228,7 +228,7 @@ materials_run :: proc(read:^Read,worker:int) {
     mem.dynamic_arena_init(&arena,heap,heap)
     defer mem.dynamic_arena_destroy(&arena)
     context.allocator=heap
-    context.temp_allocator=base.dynamic_arena_allocator(&arena)
+    context.temp_allocator=mem.dynamic_arena_allocator(&arena)
     decoder,decoder_error:=kraken.decoder_make(heap)
     if decoder_error!=nil {return}
     defer kraken.decoder_destroy(&decoder)

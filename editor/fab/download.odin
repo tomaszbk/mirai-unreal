@@ -138,7 +138,7 @@ build_fetch_files :: proc(b:^Build,wanted:[]int) -> (problem:string) {
 }
 
 build_destroy :: proc(b:^Build) {
-    if b.staging!="" {base.remove_all(b.staging)}
+    if b.staging!="" {os.remove_all(b.staging)}
     manifest_destroy(&b.manifest)
     delete(b.fetched)
     delete(b.held)

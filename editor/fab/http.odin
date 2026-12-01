@@ -36,7 +36,7 @@ Response :: struct {status:int,body:[]u8}
 http_send :: proc(request:Request,allocator:=context.allocator) -> (response:Response,problem:string) {
     folder,folder_error:=os.make_directory_temp("","mirai-fab-*",context.temp_allocator)
     if folder_error!=nil {return {},fmt.aprintf("a temporary folder cannot be made: %v",folder_error,allocator=allocator)}
-    defer base.remove_all(folder)
+    defer os.remove_all(folder)
     body:=path_join({folder,"body"},context.temp_allocator)
     config:=strings.builder_make(context.temp_allocator)
     config_common(&config)
@@ -73,7 +73,7 @@ http_fetch :: proc(fetches:[]Fetch,allocator:=context.allocator) -> (problem:str
     if len(fetches)==0 {return ""}
     folder,folder_error:=os.make_directory_temp("","mirai-fab-*",context.temp_allocator)
     if folder_error!=nil {return fmt.aprintf("a temporary folder cannot be made: %v",folder_error,allocator=allocator)}
-    defer base.remove_all(folder)
+    defer os.remove_all(folder)
     config:=strings.builder_make(context.temp_allocator)
     config_common(&config)
     config_line(&config,"fail","")

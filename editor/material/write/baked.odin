@@ -87,7 +87,7 @@ bake_made :: proc(data:[]u8,allocator:mem.Allocator,worker:jobs.Worker_Ref) -> (
     scratch:mem.Dynamic_Arena
     mem.dynamic_arena_init(&scratch)
     defer mem.dynamic_arena_destroy(&scratch)
-    context.temp_allocator=base.dynamic_arena_allocator(&scratch)
+    context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
     at:=0
     get :: proc(data:[]u8,at:^int) -> (value:u32,ok:bool) {
         if at^+4>len(data) {return}

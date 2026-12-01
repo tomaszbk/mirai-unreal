@@ -67,7 +67,7 @@ built_cook :: proc(t:^Built_Textures,model:^importer.Imported_Model,options:impo
 @(private)
 built_take :: proc(t:^Built_Textures,model:^importer.Imported_Model,options:importer.Import_Options) {
     settings:=importer.model_settings(model,options)
-    holder:=base.dynamic_arena_allocator(model.arena) if model.arena!=nil else context.temp_allocator
+    holder:=mem.dynamic_arena_allocator(model.arena) if model.arena!=nil else context.temp_allocator
     sync.mutex_lock(&t.lock)
     defer sync.mutex_unlock(&t.lock)
     if len(t.by_key)==0 {return}
@@ -139,7 +139,7 @@ built_key :: proc(image:importer.Imported_Image,settings:importer.Import_Setting
 cooked_copy :: proc(from,to:^importer.Cooked_Texture,parent:mem.Allocator) -> bool {
     to^={settings=from.settings,final=from.final,size=from.size,hash=from.hash,built=from.built,error=from.error}
     mem.dynamic_arena_init(&to.arena,parent,parent,block_size=1<<20,out_band_size=1<<20)
-    allocator:=base.dynamic_arena_allocator(&to.arena)
+    allocator:=mem.dynamic_arena_allocator(&to.arena)
     to.built.allocator=allocator
     error:mem.Allocator_Error
     if to.built.mips,error=make([][]u8,len(from.built.mips),allocator);error!=nil {

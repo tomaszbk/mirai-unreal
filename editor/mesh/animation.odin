@@ -130,7 +130,7 @@ animation_read :: proc(p:^unreal.Package,index:int,allocator:=context.allocator)
     arena,arena_error:=new(mem.Dynamic_Arena,allocator)
     if arena_error!=nil {return {},{.Out_Of_Memory,at,"animation"}}
     mem.dynamic_arena_init(arena,allocator,allocator,block_size=1<<20,out_band_size=1<<20)
-    a.arena,a.allocator=arena,base.dynamic_arena_allocator(arena)
+    a.arena,a.allocator=arena,mem.dynamic_arena_allocator(arena)
     defer if error.code!=.None {animation_destroy(&a)}
     a.object=unreal.Object_Ref(index+1)
     error=animation_fill(p,index,&a)

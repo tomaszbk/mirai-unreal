@@ -167,7 +167,7 @@ translate :: proc(lib:^Library,material:Object,options:Options={},allocator:=con
     arena:=new(mem.Dynamic_Arena,allocator)
     mem.dynamic_arena_init(arena,allocator,allocator,block_size=1<<16,out_band_size=1<<16)
     t.arena=arena
-    t.allocator=base.dynamic_arena_allocator(arena)
+    t.allocator=mem.dynamic_arena_allocator(arena)
     out:=t.allocator
     t.name=strings.clone(object_name(material),out)
     t.path=strings.clone(object_path(material),out)

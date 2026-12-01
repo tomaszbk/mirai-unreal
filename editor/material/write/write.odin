@@ -106,7 +106,7 @@ Builder :: struct {
 builder_init :: proc(b:^Builder,lib:^material.Library,allocator:=context.allocator,lock:^sync.Mutex=nil,budget:=0) {
     b^={lib=lib,parent=allocator,lock=lock,budget=budget}
     mem.dynamic_arena_init(&b.arena,allocator,allocator,block_size=1<<20,out_band_size=1<<20)
-    b.allocator=base.dynamic_arena_allocator(&b.arena)
+    b.allocator=mem.dynamic_arena_allocator(&b.arena)
     b.images.allocator=b.allocator
     b.keys.allocator=b.allocator
     b.bakes.allocator=b.allocator
@@ -556,7 +556,7 @@ sky_write :: proc(lib:^material.Library,path:string,below:[4]f32,outputs:^import
     arena:mem.Dynamic_Arena
     mem.dynamic_arena_init(&arena,allocator,allocator,block_size=1<<20,out_band_size=1<<20)
     defer mem.dynamic_arena_destroy(&arena)
-    scratch:=base.dynamic_arena_allocator(&arena)
+    scratch:=mem.dynamic_arena_allocator(&arena)
     own:Builder
     b:=shared
     if b==nil {
@@ -612,7 +612,7 @@ sky_made_write :: proc(name:string,sky:textures.Source,outputs:^importer.Outputs
     arena:mem.Dynamic_Arena
     mem.dynamic_arena_init(&arena,allocator,allocator,block_size=1<<20,out_band_size=1<<20)
     defer mem.dynamic_arena_destroy(&arena)
-    scratch:=base.dynamic_arena_allocator(&arena)
+    scratch:=mem.dynamic_arena_allocator(&arena)
     model:importer.Imported_Model
     return image_output(outputs,&model,{name=strings.clone(name,scratch),made=sky},prefix,scratch)
 }
@@ -646,7 +646,7 @@ materials_write :: proc(
     arena:mem.Dynamic_Arena
     mem.dynamic_arena_init(&arena,context.allocator,context.allocator,block_size=1<<20,out_band_size=1<<20)
     defer base.dynamic_arena_destroy(&arena)
-    scratch:=base.dynamic_arena_allocator(&arena)
+    scratch:=mem.dynamic_arena_allocator(&arena)
     own:Builder
     b:=shared
     if b==nil {

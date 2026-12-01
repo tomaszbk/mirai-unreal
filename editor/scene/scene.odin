@@ -271,7 +271,7 @@ level_import :: proc(path:string,options:importer.Import_Options,translators:[]T
     arena:mem.Dynamic_Arena
     mem.dynamic_arena_init(&arena,allocator,allocator,block_size=1<<20,out_band_size=1<<20)
     defer mem.dynamic_arena_destroy(&arena)
-    context.temp_allocator=base.dynamic_arena_allocator(&arena)
+    context.temp_allocator=mem.dynamic_arena_allocator(&arena)
     scratch:=context.temp_allocator
     if importer.unsafe_path(path) || !os.exists(path) {return {},importer.error_make(.Not_Found,"%s does not exist",path,allocator=caller)}
     open_zone:=importer.zone_begin(options,"level.open")
@@ -336,7 +336,7 @@ document_import :: proc(d:^level.Document,source:string,size,hash:u64,options:im
     arena:mem.Dynamic_Arena
     mem.dynamic_arena_init(&arena,allocator,allocator,block_size=1<<20,out_band_size=1<<20)
     defer mem.dynamic_arena_destroy(&arena)
-    context.temp_allocator=base.dynamic_arena_allocator(&arena)
+    context.temp_allocator=mem.dynamic_arena_allocator(&arena)
     scratch:=context.temp_allocator
     report.allocator=allocator
     report.classes.allocator,report.lights.allocator,report.cameras.allocator=allocator,allocator,allocator

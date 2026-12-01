@@ -55,12 +55,12 @@ packages_walk :: proc(roots:[]string,source:Package_Source,allocator:=context.al
     arena:mem.Dynamic_Arena
     mem.dynamic_arena_init(&arena,context.allocator,context.allocator,block_size=1<<20,out_band_size=1<<20)
     defer mem.dynamic_arena_destroy(&arena)
-    scratch:=base.dynamic_arena_allocator(&arena)
+    scratch:=mem.dynamic_arena_allocator(&arena)
     // Each package is read in this one, emptied once its references are taken.
     reading:mem.Dynamic_Arena
     mem.dynamic_arena_init(&reading,context.allocator,context.allocator,block_size=1<<20,out_band_size=1<<20)
     defer mem.dynamic_arena_destroy(&reading)
-    read:=base.dynamic_arena_allocator(&reading)
+    read:=mem.dynamic_arena_allocator(&reading)
     seen:=make(map[string]bool,scratch)
     found:=make([dynamic]string,allocator)
     round:=make([dynamic]string,scratch)

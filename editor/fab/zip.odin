@@ -52,7 +52,7 @@ zip_extract :: proc(path,folder:string,allocator:=context.allocator) -> (written
         inflated:[dynamic]u8
         defer delete(inflated)
         if e.method==8 {
-            if deflate.inflate_raw_from_bytes(&inflated,packed,int(e.size),int(e.size))!=nil || u64(len(inflated))!=e.size {
+            if deflate.decompress_raw(&inflated,packed,int(e.size),{max_output_size=int(e.size)})!=nil || u64(len(inflated))!=e.size {
                 return out[:],fmt.aprintf("%s: %q does not inflate",path,e.name,allocator=allocator)
             }
             data=inflated[:]

@@ -68,7 +68,7 @@ manifest_parse :: proc(bytes:[]u8,allocator:=context.allocator) -> (m:Manifest,p
     inflated:[dynamic]u8
     if stored&1!=0 {
         if u64(header_size)+u64(deflated_size)>u64(len(bytes)) {return {},"its data is cut short"}
-        if deflate.inflate_zlib(&inflated,bytes[header_size:header_size+deflated_size],int(inflated_size),int(inflated_size),context.temp_allocator)!=nil || len(inflated)!=int(inflated_size) {
+        if deflate.decompress_zlib(&inflated,bytes[header_size:header_size+deflated_size],int(inflated_size),{max_output_size=int(inflated_size)},context.temp_allocator)!=nil || len(inflated)!=int(inflated_size) {
             return {},"its data does not inflate"
         }
         body=inflated[:]
@@ -138,7 +138,7 @@ chunk_decode :: proc(bytes:[]u8,chunk:Chunk_Info,out:[]u8) -> (size:int,problem:
     if stored&1!=0 {
         inflated:=make([dynamic]u8,0,int(data_size))
         defer delete(inflated)
-        if deflate.inflate_zlib(&inflated,stored_bytes,int(data_size),int(data_size))!=nil || len(inflated)!=int(data_size) {return 0,"its data does not inflate"}
+        if deflate.decompress_zlib(&inflated,stored_bytes,int(data_size),{max_output_size=int(data_size)})!=nil || len(inflated)!=int(data_size) {return 0,"its data does not inflate"}
         copy(out,inflated[:])
     } else {
         if len(stored_bytes)!=int(data_size) {return 0,"its data is not its size"}
