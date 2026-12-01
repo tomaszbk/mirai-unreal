@@ -389,11 +389,13 @@ it names). Everything lives in the library's arena.
   0.5; `VertexInterpolator` passes its input, computed per pixel; `TwoSidedSign` is 1 (Mirai flips
   a back face's frame); `CameraVectorWS`, `ReflectionVectorWS` and `Fresnel` take the direction
   toward the eye of the view that draws the point (`view_direction`), as Unreal's; a baked material
-  takes `Fresnel` at normal incidence. `CameraPositionWS` lies along the normal at the depth of the
-  point (`PixelDepth`) and the view and camera spaces of `Transform` look along the inverse normal:
-  a program knows the direction of the eye, not how far it is nor the forward of the view;
-  `EyeAdaptationInverse` is 1 and leaves emission relative to exposure (`Relative`); a sample's mip
-  level and bias are left to Mirai. Additive blend maps directly to `Alpha_Mode.Additive`.
+  takes `Fresnel` at normal incidence. `CameraPositionWS` is the eye (`eye_distance` along
+  `view_direction`), the same at every pixel; the view and camera spaces of `Transform` look along
+  the ray from the eye to the point, their sides along the surface: a program knows the eye, not
+  the forward of the view nor its sides; `EyeAdaptationInverse` is 1 and leaves emission relative
+  to exposure (`Relative`). A sample's mip level (`TMVM_MipLevel`) or bias (`TMVM_MipBias`) is a
+  sample by the derivatives that take it: 2^level texels of the finest, or those of its
+  coordinates times 2^bias. Additive blend maps directly to `Alpha_Mode.Additive`.
 - **Legacy is adapted.** View-dependent relief (`BumpOffset` and the `/Engine`
   `ParallaxOcclusionMapping` function) is the surface without relief: its UVs are the ones it
   receives, without depth displacement or self-shadow. `FuzzyShading`, which lightens a cloth's
@@ -825,8 +827,12 @@ entity, the imported meshes and the time.
   it as 0.18 (`unreal_display_offset`). Its saturation, contrast and gamma, with those of
   shadows, midtones and highlights and their limits, are a layer of the engine's `ColorGrade` (a `Grade`
   material of the import, one per grade); the luminance it weighs them by is that of Mirai's working
-  space, not Unreal's AP1. A camera's exposure is what it overrides over the unbound volumes. Bloom
-  and vignette are a `Lens_Volume` of the `unreal_lens` bridge on the same entities
+  space, not Unreal's AP1. Its gain, which multiplies after the contrast k and gamma g, is the
+  `tint` before them, the gain to g/k: exact while the shadows, midtones and highlights leave the
+  whole image's as they are (their own gains are a warning). Dynamic global illumination by any
+  method is Mirai's GI, which always bounces; a volume that turns it off is a warning. A camera's
+  exposure is what it overrides over the unbound volumes. Bloom (with its method) and vignette are
+  a `Lens_Volume` of the `unreal_lens` bridge on the same entities
   ([lens](translators.md#lens-unreal_lens)); without it what a volume overrides of them is a warning
   that names the `lens` plugin. The rest of what it overrides is a warning; `ReflectionCapture`s,
   which GI replaces, what only Unreal's editor uses, World Partition's HLOD (Mirai's is per cell),

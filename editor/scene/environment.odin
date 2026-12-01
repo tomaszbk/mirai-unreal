@@ -728,7 +728,8 @@ environment_finish :: proc(c:^Context) {
             warn(c,"%s encloses the level as its sky and is not drawn: it is what the Sky shows behind the scene",c.dome.name)
         }
     }
-    if c.sky_captured && c.sky.image=={} && c.sky.material=={} {warn(c,"Unreal captures the light of the sky from the scene; Mirai's sky gives it at %.3g times its luminance",max(c.sky.luminance.r,c.sky.luminance.g,c.sky.luminance.b))}
+    // What Unreal captures of an atmosphere Mirai's Sky lights by: the air it draws.
+    if c.sky_captured && c.sky.image=={} && c.sky.material=={} && !c.sky_atmosphere {warn(c,"Unreal captures the light of the sky from the scene; Mirai's sky gives it at %.3g times its luminance",max(c.sky.luminance.r,c.sky.luminance.g,c.sky.luminance.b))}
     if c.sky_lit && c.sky.image=={} && c.sky.material=={} {
         sun:=render.SUN_DEFAULT.illuminance
         if len(c.suns)>0 {

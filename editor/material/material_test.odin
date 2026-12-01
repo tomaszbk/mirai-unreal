@@ -625,11 +625,12 @@ what_cannot_be_translated_is_counted_by_its_expression_class :: proc(t:^testing.
     testing.expect(t,translated_is_standard(&translated) && translated.info.emission==[3]f32{})
 }
 
-// What fakes the view sees the surface head on, from as far as the view sees
-// it: the depth from the eye along the forward of the view is the depth of
-// the point. What undoes the exposure leaves the emission relative to it.
+// The eye is where the view draws the point from, as far from it as it is,
+// and the view looks along the ray from the eye: the depth from the eye along
+// its forward is how far the eye is, without a note for the eye. What undoes
+// the exposure leaves the emission relative to it.
 @(test)
-the_view_is_taken_head_on_and_eye_adaptation_makes_emission_relative :: proc(t:^testing.T) {
+the_eye_is_that_of_the_view_and_eye_adaptation_makes_emission_relative :: proc(t:^testing.T) {
     b:=material_begin("M_Glow")
     w:=fx.writer(&b.p)
     view:=expression(&b,"CameraVectorWS","View",&w)
@@ -668,8 +669,13 @@ the_view_is_taken_head_on_and_eye_adaptation_makes_emission_relative :: proc(t:^
     defer translated_destroy(&translated)
     testing.expect_value(t,len(translated.untranslated),0)
     testing.expect_value(t,translated.info.emission_mode,asset.Emission_Mode.Relative)
-    testing.expect(t,!translated_is_standard(&translated),"a base color of the normal needs a program")
-    testing.expect(t,strings.contains(translated.program.source,"ctx.depth"),"the eye as far as the view sees the point")
+    testing.expect(t,!translated_is_standard(&translated),"a base color of the view needs a program")
+    source:=translated.program.source
+    if at:=strings.index(source,"Mirai_Surface evaluate(");at>=0 {source=source[at:]}
+    testing.expectf(t,strings.contains(source,"ctx.world_position+ctx.view_direction*ctx.eye_distance"),"the eye of the view:\n%s",source)
+    testing.expectf(t,!strings.contains(source,"ctx.normal") && !strings.contains(source,"ctx.depth"),"neither the normal nor the depth stand for the eye:\n%s",source)
+    for n in translated.notes {testing.expectf(t,!strings.contains(n,"Eye") && !strings.contains(n,"standard model"),"neither the eye nor the program is a note: %s",n)}
+    testing.expectf(t,strings.contains(translated.program_why,"base color"),"why it is a program: %q",translated.program_why)
 }
 
 // A two-sided Subsurface material is seen from both sides, reflects its base
@@ -1980,6 +1986,46 @@ custom_hlsl_is_a_function_of_the_program_or_a_note_to_port :: proc(t:^testing.T)
     warned:=false
     for n in translated.notes {warned||=strings.contains(n,"keeps the derivatives of the quad") && strings.contains(n,"Custom expression Ported")}
     testing.expectf(t,warned,"a note names the custom expression: %v",translated.notes)
+}
+
+// A sample at a mip level is filtered over as many texels of the finest as
+// the level spans, so it takes no derivatives of its coordinates: at what
+// another texture gives, the program carries its own. A mip bias widens the
+// derivatives of its coordinates. Neither is a note.
+@(test)
+a_mip_level_or_bias_of_a_sample_is_the_footprint_it_samples :: proc(t:^testing.T) {
+    b:=material_begin("M_Mips")
+    mask:=sample_expression(&b,"Mask","T_Mask","")
+    w:=fx.writer(&b.p)
+    fx.float_put(&w,"R",4)
+    four:=expression(&b,"Constant","Four",&w)
+    w=fx.writer(&b.p)
+    fx.object_put(&w,"Texture",texture_ref(&b,"T_Soft"))
+    fx.input_put(&w,"Coordinates","ExpressionInput",{expression=mask,mask={true,true,false,false}})
+    fx.input_put(&w,"MipValue","ExpressionInput",{expression=four})
+    fx.enum_put(&w,"MipValueMode","ETextureMipValueMode","TMVM_MipLevel")
+    soft:=expression(&b,"TextureSample","Soft",&w)
+    w=fx.writer(&b.p)
+    fx.object_put(&w,"Texture",texture_ref(&b,"T_Blur"))
+    fx.int_put(&w,"ConstMipValue",2)
+    fx.enum_put(&w,"MipValueMode","ETextureMipValueMode","TMVM_MipBias")
+    blur:=expression(&b,"TextureSample","Blur",&w)
+    m:=fx.writer(&b.p)
+    fx.input_put(&m,"BaseColor","ColorMaterialInput",{expression=soft,mask=RGB})
+    fx.input_put(&m,"EmissiveColor","ColorMaterialInput",{expression=blur,mask=RGB})
+    b.p.exports[0].data=fx.finish(&m)
+    lib:Library
+    library_with(&lib,{"/Game/M/M_Mips",fx.package_bytes(&b.p,"/Game/M/M_Mips")})
+    defer library_destroy(&lib)
+    translated,ok:=translate_one(t,&lib,"/Game/M/M_Mips")
+    if !ok {return}
+    defer translated_destroy(&translated)
+    if !testing.expect(t,!translated_is_standard(&translated)) {return}
+    source:=translated.program.source
+    testing.expectf(t,strings.contains(source,"mirai_texture_size(p.t0_T_Soft)") && strings.contains(source,"float2(16.0)/"),"level 4 spans 16 texels of the finest:\n%s",source)
+    testing.expectf(t,strings.count(source,"mirai_sample_texture_grad(")==2,"both sample by the footprint:\n%s",source)
+    testing.expectf(t,strings.count(source,"float2(4.0)*")==2,"a bias of 2 widens the derivatives of the uv four times:\n%s",source)
+    for n in translated.notes {testing.expectf(t,!strings.contains(n,"mip") && !strings.contains(n,"derivatives of the quad"),"no note: %s",n)}
 }
 
 // Custom HLSL that calls a function of Unreal's shaders, which it does not

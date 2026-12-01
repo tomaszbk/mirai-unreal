@@ -144,12 +144,12 @@ carry_of :: proc(op:Op,landscape:bool,sky:bool) -> Carry {
     case .UV,.World_Position,.Screen_Position:return .Source
     // The normal of a landscape whole is that of the maps of its terrain.
     case .Vertex_Normal:return landscape?.Opaque:.Source
-    case .Constant,.Parameter,.Texture,.Texture_Size,.Time,.Origin,.Object_Position,.Object_Radius,.Actor_Position,
+    case .Constant,.Parameter,.Texture,.Texture_Size,.Time,.Origin,.Camera_Position,.Object_Position,.Object_Radius,.Actor_Position,
          .Object_Axis,.Object_Bounds,.Screen_Size,.Per_Instance_Random,.Two_Sided_Sign,.Particle_Data,.Particle_Random,
          .Particle_Radius,.Sun_Direction,.Arguments,.Floor,.Ceil,.Round,.Trunc,.Sign,.Step,.Less,.Less_Equal:
         return .Zero
     case .Sample,.Sample_Grad,.Texture_Read,.Noise,.Vector_Noise,.Custom,.Custom_Output,.Vertex_Color,.Vertex_Tangent,
-         .Vertex_Bitangent,.Pixel_Normal,.Layer_Weight,.Pixel_Depth,.Scene_Depth,.Camera_Vector,.Camera_Position,.Fresnel,.Ddx,.Ddy,.Ground_Color:
+         .Vertex_Bitangent,.Pixel_Normal,.Layer_Weight,.Pixel_Depth,.Scene_Depth,.Camera_Vector,.Fresnel,.Ddx,.Ddy,.Ground_Color:
         return .Opaque
     }
     return .Chain
@@ -487,6 +487,7 @@ line_emit :: proc(m:^Emitter,n:u32,indent:string) {
     case .Vertex_Tangent:code="float3(-ctx.tangent.z,ctx.tangent.x,ctx.tangent.y)"
     case .Vertex_Bitangent:code="unreal_bitangent(ctx)"
     case .Camera_Vector:code="unreal_view_vector(ctx)"
+    case .Camera_Position:code="unreal_point(ctx.world_position+ctx.view_direction*ctx.eye_distance)"
     case .Two_Sided_Sign:code="unreal_two_sided_sign(ctx)"
     case .Per_Instance_Random:code="unreal_per_instance_random(ctx)"
     case .Fresnel:

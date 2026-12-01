@@ -1,6 +1,7 @@
 package unreal_scene
 
 import "core:fmt"
+import "core:math"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -31,8 +32,10 @@ a_post_process_volume_blends_beyond_its_brush_as_in_unreal :: proc(t:^testing.T)
 // volume with what it overrides over what the unbound volumes below it give:
 // a bound volume that overrides only the contrast keeps the exposure and the
 // saturation of the unbound one under it. Saturation, contrast and gamma are
-// a ColorGrade layer; without the lens plugin's bridge, bloom and vignette are
-// a warning that names that plugin, apart from what has no equivalent.
+// a ColorGrade layer; without the lens plugin's bridge, bloom (its method too)
+// and vignette are a warning that names that plugin, apart from what has no
+// equivalent. Mirai's light bounces as Lumen's does: only a volume without
+// dynamic global illumination has no equivalent.
 @(test)
 a_post_process_volume_overrides_unreals_defaults_over_the_volumes_below_it :: proc(t:^testing.T) {
     directory,_:=os.temp_directory(context.temp_allocator)
@@ -51,7 +54,9 @@ a_post_process_volume_overrides_unreals_defaults_over_the_volumes_below_it :: pr
     brush:=fixture.engine_class(&l.w,"BrushComponent")
     global:=fixture.actor_add(&l,class,"PostProcessVolume_0","Global")
     settings:=fixture.bytes_make()
-    for name in ([?]string{"AutoExposureBias","BloomIntensity","VignetteIntensity","ColorSaturation","BloomThreshold"}) {fixture.bool_property(&settings,&l.w,fmt.tprintf("bOverride_%s",name),true)}
+    for name in ([?]string{"AutoExposureBias","BloomIntensity","VignetteIntensity","ColorSaturation","BloomThreshold","BloomMethod","DynamicGlobalIlluminationMethod"}) {fixture.bool_property(&settings,&l.w,fmt.tprintf("bOverride_%s",name),true)}
+    fixture.enum_property(&settings,&l.w,"BloomMethod","EBloomMethod","BM_SOG")
+    fixture.enum_property(&settings,&l.w,"DynamicGlobalIlluminationMethod","EDynamicGlobalIlluminationMethod::Type","EDynamicGlobalIlluminationMethod::Lumen")
     fixture.float_property(&settings,&l.w,"AutoExposureBias",-1)
     fixture.float_property(&settings,&l.w,"BloomIntensity",2)
     fixture.vector4_property(&settings,&l.w,"ColorSaturation",{1,0.5,0.5,0.5})
@@ -66,6 +71,10 @@ a_post_process_volume_overrides_unreals_defaults_over_the_volumes_below_it :: pr
     fixture.vector4_property(&room_settings,&l.w,"ColorContrast",{1,1,1,2})
     fixture.bool_property(&room_settings,&l.w,"bOverride_ColorGamma",true)
     fixture.vector4_property(&room_settings,&l.w,"ColorGamma",{1,0.5,1,0.5})
+    fixture.bool_property(&room_settings,&l.w,"bOverride_ColorGain",true)
+    fixture.vector4_property(&room_settings,&l.w,"ColorGain",{4,0.25,1,4})
+    fixture.bool_property(&room_settings,&l.w,"bOverride_DynamicGlobalIlluminationMethod",true)
+    fixture.enum_property(&room_settings,&l.w,"DynamicGlobalIlluminationMethod","EDynamicGlobalIlluminationMethod::Type","EDynamicGlobalIlluminationMethod::None")
     room_props:=fixture.bytes_make()
     fixture.float_property(&room_props,&l.w,"Priority",2)
     fixture.struct_property(&room_props,&l.w,"Settings","PostProcessSettings",&room_settings)
@@ -79,13 +88,15 @@ a_post_process_volume_overrides_unreals_defaults_over_the_volumes_below_it :: pr
     report,error:=level_import(level,fixture.into(root,imports),{},"-")
     if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
     defer level_report_destroy(&report)
-    named,unmatched:=false,false
+    named,unmatched,unlit:=false,false,false
     for w in report.imports.warnings {
-        if strings.contains(w,"lens plugin") {named=strings.contains(w,"BloomIntensity") && strings.contains(w,"VignetteIntensity")}
-        if strings.contains(w,"no equivalent") {unmatched=strings.contains(w,"BloomThreshold") && !strings.contains(w,"Color") && !strings.contains(w,"Intensity")}
+        if strings.contains(w,"lens plugin") {named=strings.contains(w,"BloomMethod") && strings.contains(w,"BloomIntensity") && strings.contains(w,"VignetteIntensity")}
+        if strings.contains(w,"Global: ") && strings.contains(w,"no equivalent") {unmatched=strings.contains(w,"BloomThreshold") && !strings.contains(w,"Color") && !strings.contains(w,"Intensity") && !strings.contains(w,"Method")}
+        if strings.contains(w,"Room: ") && strings.contains(w,"no equivalent") {unlit=strings.contains(w,"DynamicGlobalIlluminationMethod") && !strings.contains(w,"ColorGain")}
     }
-    testing.expect(t,named,"bloom and vignette name the lens plugin")
-    testing.expect(t,unmatched,"the threshold of the bloom has no equivalent; saturation, bloom and vignette do")
+    testing.expect(t,named,"bloom, its method and vignette name the lens plugin")
+    testing.expect(t,unmatched,"the threshold of the bloom has no equivalent; saturation, bloom, its method, vignette and Lumen do")
+    testing.expect(t,unlit,"a volume without dynamic global illumination has no equivalent; its gain has")
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     scene:asset.Scene
     if !testing.expect_value(t,asset.scene_load(&scene,&types,report.scene_path),asset.Error.None) {return}
@@ -124,6 +135,11 @@ a_post_process_volume_overrides_unreals_defaults_over_the_volumes_below_it :: pr
     testing.expect_value(t,graded(t,&report,&types,room_look.layers[0].material,"saturation"),[4]f64{0.5,0.25,0.25,0})
     testing.expect_value(t,graded(t,&report,&types,room_look.layers[0].material,"contrast"),[4]f64{2,2,2,0})
     testing.expect_value(t,graded(t,&report,&types,room_look.layers[0].material,"gamma"),[4]f64{0.5,0.25,0.5,0})
+    // A gain of 16, 1 and 4 after a contrast of 2 and a gamma of 0.5, 0.25
+    // and 0.5 is a tint of 16^0.25, 1^0.125 and 4^0.25 before them.
+    tint:=graded(t,&report,&types,room_look.layers[0].material,"tint")
+    for want,i in ([3]f64{2,1,math.SQRT_TWO}) {testing.expectf(t,abs(tint[i]-want)<1e-6,"the tint that gives the gain: %v",tint)}
+    testing.expect_value(t,graded(t,&report,&types,global_look.layers[0].material,"tint"),[4]f64{1,1,1,0})
 }
 
 // A level without post process volumes looks as Unreal's defaults for its
