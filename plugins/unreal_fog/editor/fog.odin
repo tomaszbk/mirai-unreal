@@ -30,12 +30,15 @@ import fog "plugins:fog/runtime"
 // becomes `color`, `VolumetricFogScatteringDistribution` becomes `anisotropy`,
 // `VolumetricFogEmissive` becomes `glow`, and `FogDensity` is scaled by
 // Unreal's `0.5 * VolumetricFogExtinctionScale` match factor (`volumetric_rate`).
-// Without `bEnableVolumetricFog`, Mirai translates Unreal's height fog
-// (`FogInscatteringLuminance` + atmosphere sky into `glow`). `StartDistance`
-// (or `VolumetricFogStartDistance` when volumetric) becomes `start_distance`
-// in metres. What else depends on the eye (where the fog stops being drawn
-// and the opacity it stops at) and its cubemap colors are left out with a
-// warning.
+// Past `VolumetricFogDistance` from `VolumetricFogStartDistance` (and at least
+// `StartDistance`), Unreal falls back to height fog: Mirai emits an overriding
+// `Fog_Volume` starting at that distance with the height-fog density
+// (`fog_density_rate`), black `color`, and `FogInscatteringLuminance` (plus
+// atmosphere sky) as `glow`. Without `bEnableVolumetricFog`, Mirai translates
+// Unreal's height fog alone. `StartDistance` (or `VolumetricFogStartDistance`
+// when volumetric) becomes `start_distance` in metres. What else depends on
+// the eye (where the fog stops being drawn and the opacity it stops at) and
+// its cubemap colors are left out with a warning.
 // Unreal draws one height fog in a scene, the first: so does the import.
 @(storage)
 Fog_Unreal :: struct {provider:unreal_scene.Translator_Provider}
@@ -105,6 +108,45 @@ DIRECTIONAL_COLOR_DEFAULT :: [3]f32{0.25,0.25,0.125}
 // The anisotropy Mirai's fog takes, as it clamps it.
 ANISOTROPY_MOST :: 0.95
 
+@(private)
+Height_Fog :: struct {
+    glow:[3]f32,
+    lobe:[3]f32,
+    exponent:f64,
+    start:f64, // metres
+}
+
+@(private)
+height_fog_read :: proc(c:^unreal_scene.Context,ref:level.Ref,label:string,sky:unreal_scene.Fog_Sky) -> (h:Height_Fog) {
+    d:=c.d
+    version,versioned:=unreal.custom_version(level.library_package(d.library,int(ref.pkg)),unreal.UE5_MAIN_STREAM_VERSION)
+    glow,directional:[3]f32
+    if versioned && version>=INSCATTERING_LUMINANCE_VERSION {
+        glow,_=unreal_scene.color_of(d,ref,"FogInscatteringLuminance",{})
+        directional,_=unreal_scene.color_of(d,ref,"DirectionalInscatteringLuminance",{})
+    } else {
+        glow,_=unreal_scene.color_of(d,ref,"FogInscatteringColor",INSCATTERING_COLOR_DEFAULT)
+        directional,_=unreal_scene.color_of(d,ref,"DirectionalInscatteringColor",DIRECTIONAL_COLOR_DEFAULT)
+    }
+    cubemap,_:=level.reference_property(d,ref,"InscatteringColorCubemap")
+    if cubemap!=0 {
+        unreal_scene.warn(c,"%s: Unreal colors its fog from a cubemap; Mirai's fog takes the light around it instead and glows only with the light of the atmosphere",label)
+        glow,directional={},{}
+    }
+    ambient,_:=unreal_scene.color_of(d,ref,"SkyAtmosphereAmbientContributionColorScale",{1,1,1})
+    glow+=sky.ambient*ambient
+    // Unreal goes from its glow and its lobe to the light of its sky light by this share.
+    sky_share,_:=level.real_of(d,ref,"SkyLightCaptureAffectsHeightFogStrength",0)
+    kept:=f32(1-clamp(sky_share,0,1))
+    h.glow=glow*kept
+    // The lobe Unreal adds around the sun: its directional luminance times the luminance of the sun, and the sun through the atmosphere.
+    h.lobe=(directional*sky.sun_luminance+(cubemap!=0?{}:sky.sun))*kept
+    h.exponent,_=level.real_of(d,ref,"DirectionalInscatteringExponent",4)
+    start,_:=level.real_of(d,ref,"StartDistance",0)
+    h.start=max(start,0)/100
+    return
+}
+
 fogs_translate :: proc(c:^unreal_scene.Context,actors:[]int) -> int {
     unreal_scene.zone(c,"fog.translate")
     d:=c.d
@@ -138,9 +180,8 @@ fogs_translate :: proc(c:^unreal_scene.Context,actors:[]int) -> int {
         density,_:=level.real_of(d,ref,"FogDensity",0.02)
         falloff,_:=level.real_of(d,ref,"FogHeightFalloff",0.2)
         volume:=fog.FOG_VOLUME_DEFAULT
-        lobe:[3]f32
-        exponent:=4.0
         extinction_scale:=1.0
+        hf:=height_fog_read(c,ref,label,sky)
         if volumetric {
             albedo,_:=unreal_scene.color_of(d,ref,"VolumetricFogAlbedo",{1,1,1})
             emissive,_:=unreal_scene.color_of(d,ref,"VolumetricFogEmissive",{})
@@ -154,76 +195,80 @@ fogs_translate :: proc(c:^unreal_scene.Context,actors:[]int) -> int {
             volume.density=f32(rate)
             volume.start_distance=f32(max(vstart,0)/100)
         } else {
-            version,versioned:=unreal.custom_version(level.library_package(d.library,int(ref.pkg)),unreal.UE5_MAIN_STREAM_VERSION)
-            glow,directional:[3]f32
-            if versioned && version>=INSCATTERING_LUMINANCE_VERSION {
-                glow,_=unreal_scene.color_of(d,ref,"FogInscatteringLuminance",{})
-                directional,_=unreal_scene.color_of(d,ref,"DirectionalInscatteringLuminance",{})
-            } else {
-                glow,_=unreal_scene.color_of(d,ref,"FogInscatteringColor",INSCATTERING_COLOR_DEFAULT)
-                directional,_=unreal_scene.color_of(d,ref,"DirectionalInscatteringColor",DIRECTIONAL_COLOR_DEFAULT)
-            }
-            cubemap,_:=level.reference_property(d,ref,"InscatteringColorCubemap")
-            if cubemap!=0 {
-                unreal_scene.warn(c,"%s: Unreal colors its fog from a cubemap; Mirai's fog takes the light around it instead and glows only with the light of the atmosphere",label)
-                glow,directional={},{}
-            }
-            ambient,_:=unreal_scene.color_of(d,ref,"SkyAtmosphereAmbientContributionColorScale",{1,1,1})
-            glow+=sky.ambient*ambient
-            // Unreal goes from its glow and its lobe to the light of its sky light by this share.
-            sky_share,_:=level.real_of(d,ref,"SkyLightCaptureAffectsHeightFogStrength",0)
-            kept:=f32(1-clamp(sky_share,0,1))
-            glow*=kept
-            // The lobe Unreal adds around the sun: its directional luminance times the luminance of the sun, and the sun through the atmosphere.
-            lobe=(directional*sky.sun_luminance+(cubemap!=0?{}:sky.sun))*kept
-            exponent,_=level.real_of(d,ref,"DirectionalInscatteringExponent",4)
             volume.color,volume.anisotropy={},0
-            volume.glow=glow
+            volume.glow=hf.glow
             volume.density=f32(fog_density_rate(density))
-            start,_:=level.real_of(d,ref,"StartDistance",0)
-            volume.start_distance=f32(max(start,0)/100)
+            volume.start_distance=f32(hf.start)
         }
         volume.falloff=f32(fog_falloff_rate(falloff))
         volume.zone.blend=0
         height:=f64(world.position.y)
         base:=fog_base(height,ground)
-        volume.density*=f32(fog_growth(volume.falloff,height,base))
+        growth:=fog_growth(volume.falloff,height,base)
+        volume.density*=f32(growth)
         volume.base=f32(base)-box.min.y
         place:=evolume.box(mm.aabb_half(box))
         key:=unreal_scene.actor_key(c,a)
         e,made:=unreal_scene.entity_make(c,0,key,label,{position=mm.aabb_center(box),rotation=1,scale=1})
         if !made || !unreal_scene.component_set(c,e,"Fog_Volume",&volume) || !unreal_scene.component_set(c,e,"Volume",&place) {return translated}
         second:=unreal_scene.struct_chain(d,ref,"SecondFogData")
-        if second_density,_:=unreal_scene.chain_real(&second,"FogDensity",0);second_density>0 {
-            second_falloff,_:=unreal_scene.chain_real(&second,"FogHeightFalloff",0.2)
-            offset,_:=unreal_scene.chain_real(&second,"FogHeightOffset",0)
+        second_density,_:=unreal_scene.chain_real(&second,"FogDensity",0)
+        second_falloff,second_offset:=0.2,0.0
+        second_growth,second_base:=1.0,0.0
+        if second_density>0 {
+            second_falloff,_=unreal_scene.chain_real(&second,"FogHeightFalloff",0.2)
+            second_offset,_=unreal_scene.chain_real(&second,"FogHeightOffset",0)
             added:=volume
             added.density=f32(volumetric_rate(second_density,extinction_scale) if volumetric else fog_density_rate(second_density))
             if volumetric {added.glow={}}
             added.falloff=f32(fog_falloff_rate(second_falloff))
-            raised:=height+offset/100
-            added_base:=fog_base(raised,ground)
-            added.density*=f32(fog_growth(added.falloff,raised,added_base))
-            added.base=f32(added_base)-box.min.y
+            raised:=height+second_offset/100
+            second_base=fog_base(raised,ground)
+            second_growth=fog_growth(added.falloff,raised,second_base)
+            added.density*=f32(second_growth)
+            added.base=f32(second_base)-box.min.y
             // Added over the first, which it comes after.
             added.zone.mode,added.zone.priority=.Add,1
             child,child_made:=unreal_scene.entity_make(c,e,fmt.tprintf("%s|second fog",key),fmt.tprintf("%s second fog",label),{rotation=1,scale=1})
             if !child_made || !unreal_scene.component_set(c,child,"Fog_Volume",&added) || !unreal_scene.component_set(c,child,"Volume",&place) {return translated}
         }
+        if volumetric {
+            // Past VolumetricFogDistance, Unreal falls back from volumetric fog to height fog:
+            // an overriding Fog_Volume at that start distance restores the height-fog density
+            // and FogInscatteringLuminance glow (with no scene scattering).
+            distance,_:=level.real_of(d,ref,"VolumetricFogDistance",6000)
+            height_start:=f32(max(f64(volume.start_distance)+max(distance,0)/100,hf.start))
+            far:=fog.FOG_VOLUME_DEFAULT
+            far.color,far.anisotropy={},0
+            far.glow=hf.glow
+            far.density=f32(fog_density_rate(density)*growth)
+            far.falloff=volume.falloff
+            far.base=volume.base
+            far.start_distance=height_start
+            far.zone.blend=0
+            far.zone.mode,far.zone.priority=.Replace,2
+            far_child,far_made:=unreal_scene.entity_make(c,e,fmt.tprintf("%s|height fog",key),fmt.tprintf("%s height fog",label),{rotation=1,scale=1})
+            if !far_made || !unreal_scene.component_set(c,far_child,"Fog_Volume",&far) || !unreal_scene.component_set(c,far_child,"Volume",&place) {return translated}
+            if second_density>0 {
+                far_second:=far
+                far_second.density=f32(fog_density_rate(second_density)*second_growth)
+                far_second.falloff=f32(fog_falloff_rate(second_falloff))
+                far_second.base=f32(second_base)-box.min.y
+                far_second.zone.mode=density>0?.Add:.Replace
+                far_second.zone.priority=3
+                far_second_child,far_second_made:=unreal_scene.entity_make(c,e,fmt.tprintf("%s|height second fog",key),fmt.tprintf("%s height second fog",label),{rotation=1,scale=1})
+                if !far_second_made || !unreal_scene.component_set(c,far_second_child,"Fog_Volume",&far_second) || !unreal_scene.component_set(c,far_second_child,"Volume",&place) {return translated}
+            }
+        }
         unreal_scene.warn(c,"%s: Unreal's height fog fills the world; Mirai's fills the box of what the level shows, %.3g by %.3g by %.3g m, and past it the haze is the air of the Sky",label,size.x,size.y,size.z)
         if volume.base>0 {unreal_scene.warn(c,"%s: under %s Unreal's fog grows thicker without end, %.3g times at the bottom of the level, %.3g m lower; Mirai's holds its density there",label,base<height?"the bottom of the landscape":"the height of its actor",math.exp(f64(volume.falloff*volume.base)),volume.base)}
-        if volumetric {
-            distance,_:=level.real_of(d,ref,"VolumetricFogDistance",6000)
-            unreal_scene.warn(c,"%s: Unreal limits volumetric fog to %.3g m from the eye and falls back to height fog past it; Mirai carries the volumetric medium (albedo %v, anisotropy %.3g, extinction scale %.3g) to the horizon",label,f64(volume.start_distance)+distance/100,volume.color,volume.anisotropy,extinction_scale)
-        } else {
-            if lobe!={} {
-                from,_:=level.real_of(d,ref,"DirectionalInscatteringStartDistance",10000)
-                unreal_scene.warn(c,"%s: Unreal adds to its fog a glow around its sun past %.3g m from the eye, %v nits looking at it and the power %.3g of the cosine away from it; Mirai's height fog glows alike toward every side and scatters no light of the scene, so it is left out",label,from/100,lobe,exponent)
-            }
-            if opacity,_:=level.real_of(d,ref,"FogMaxOpacity",1);opacity<1 {unreal_scene.warn(c,"%s: its fog stops at an opacity of %.2g in Unreal; a medium in Mirai lets less through the more of it there is",label,opacity)}
-            if cutoff,_:=level.real_of(d,ref,"FogCutoffDistance",0);cutoff>0 {unreal_scene.warn(c,"%s: its fog stops %.3g m from the eye in Unreal; Mirai's medium is in the world and goes on to the sky",label,cutoff/100)}
-            if end,_:=level.real_of(d,ref,"EndDistance",0);end>0 {unreal_scene.warn(c,"%s: its fog thickens only to %.3g m from the eye in Unreal; Mirai's medium thickens all the way",label,end/100)}
+        if hf.lobe!={} {
+            from,_:=level.real_of(d,ref,"DirectionalInscatteringStartDistance",10000)
+            unreal_scene.warn(c,"%s: Unreal adds to its fog a glow around its sun past %.3g m from the eye, %v nits looking at it and the power %.3g of the cosine away from it; Mirai's height fog glows alike toward every side and scatters no light of the scene, so it is left out",label,from/100,hf.lobe,hf.exponent)
         }
+        if opacity,_:=level.real_of(d,ref,"FogMaxOpacity",1);opacity<1 {unreal_scene.warn(c,"%s: its fog stops at an opacity of %.2g in Unreal; a medium in Mirai lets less through the more of it there is",label,opacity)}
+        if cutoff,_:=level.real_of(d,ref,"FogCutoffDistance",0);cutoff>0 {unreal_scene.warn(c,"%s: its fog stops %.3g m from the eye in Unreal; Mirai's medium is in the world and goes on to the sky",label,cutoff/100)}
+        if end,_:=level.real_of(d,ref,"EndDistance",0);end>0 {unreal_scene.warn(c,"%s: its fog thickens only to %.3g m from the eye in Unreal; Mirai's medium thickens all the way",label,end/100)}
         translated+=1
     }
     return translated

@@ -182,17 +182,18 @@ the first of a scene, and the others are a warning.
   (`density * 0.05 * scale` per metre), `VolumetricFogStartDistance` becomes `start_distance` in
   metres (clamped to zero), and `VolumetricFogEmissive` (`* 0.01` nits/m) becomes
   `glow` divided by base density so emission per metre matches at the base (`SecondFogData` does
-  not double-count emissive). The distance limit where Unreal falls back to height fog is reported
-  as a warning.
+  not double-count emissive). Past `VolumetricFogDistance` from `VolumetricFogStartDistance` (and
+  at least `StartDistance`), an overriding `Fog_Volume` switches to height fog with
+  `fog_density_rate`, black `color`, and `FogInscatteringLuminance` (plus atmosphere sky) as
+  `glow` (plus a second height-fog volume when `SecondFogData` is set).
 - Without `bEnableVolumetricFog`, its inscattering luminance (`FogInscatteringLuminance`, or
   `FogInscatteringColor` in older packages) is the `glow`; under a `SkyAtmosphere` it also adds
   the distant sky light (`unreal_scene.fog_sky`), `FogDensity` becomes the extinction its light
   shows (`/ 10 * ln2 * ln2` per metre: its line integral carries ln 2 once more),
-  `FogHeightFalloff` the falloff in powers of e (`/ 10 * ln2`), `StartDistance` becomes `start_distance` in metres (clamped to zero), and `color` stays black
-  with `anisotropy` 0, so neither the sky nor the lights of the scene scatter in it, as none
-  reaches Unreal's height fog.
-- What Mirai does not draw is a warning: the distance where Unreal's volumetric fog ends and its
-  height-fog fallback starts; for non-volumetric height fog, the lobe Unreal adds around its sun
+  `FogHeightFalloff` the falloff in powers of e (`/ 10 * ln2`), `StartDistance` becomes
+  `start_distance` in metres (clamped to zero), and `color` stays black with `anisotropy` 0, so
+  neither the sky nor the lights of the scene scatter in it, as none reaches Unreal's height fog.
+- What Mirai does not draw is a warning: the lobe Unreal adds around its sun
   (`DirectionalInscatteringLuminance` + `DirectionalInscatteringExponent`), left out; its cubemap
   colors and what else depends on the eye (`EndDistance`, `FogCutoffDistance`, `FogMaxOpacity`).
 

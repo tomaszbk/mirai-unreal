@@ -8,6 +8,7 @@ import "core:testing"
 import "mirai:asset"
 import "mirai:core"
 import fixture "project:plugins/unreal/editor/fixture/files"
+import unreal "project:plugins/unreal/editor/package"
 import unreal_scene "project:plugins/unreal/editor/scene"
 import "mirai:project"
 import evolume "mirai:engine/volume"
@@ -147,13 +148,35 @@ the_height_fog_of_an_unreal_level_fills_its_box_with_its_density_and_glow :: pro
         base:=f32(min(height,ground)-bottom)
         growth:=math.exp(0.02*math.LN2*(height-min(height,ground)))
         second_growth:=math.exp(0.01*math.LN2*(height+3-min(height+3,ground)))
-        found,added:=false,false
+        found,added,far_found,far_added:=false,false,false,false
         for row in 0..<asset.scene_entity_count(&scene) {
             e:=asset.scene_entity(&scene,row)
             volume,ok:=asset.scene_get(&scene,e.id,"Fog_Volume",fog.Fog_Volume)
             if !ok {continue}
             place,bounded:=asset.scene_get(&scene,e.id,"Volume",evolume.Volume)
             testing.expectf(t,bounded && place.shape==.Box && abs(place.extents.x-1024)<1e-2 && abs(place.extents.y-1024)<1e-2 && abs(place.extents.z-1024)<1e-2,"case %d: the box of the level: %v",n,place)
+            if e.name=="Mist height fog" || e.name=="Mist height second fog" {
+                testing.expectf(t,test_case.volumetric,"case %d: height fog fallback only for volumetric fog",n)
+                testing.expectf(t,volume.glow==test_case.inscattering.rgb && volume.color=={} && volume.anisotropy==0,"case %d (%s): height fallback glow %v, color %v, anisotropy %v",n,e.name,volume.glow,volume.color,volume.anisotropy)
+                testing.expectf(t,abs(volume.start_distance-(test_case.start_m+60))<1e-5,"case %d (%s): fallback start_distance %v, not %v",n,e.name,volume.start_distance,test_case.start_m+60)
+                if e.name=="Mist height fog" {
+                    far_found=true
+                    testing.expect(t,volume.zone.mode==.Replace && volume.zone.priority==2,"the height fog replaces volumetric past VolumetricFogDistance")
+                    expected:=f32(0.028094999492168427/10*math.LN2*math.LN2*growth)
+                    testing.expectf(t,abs(volume.density-expected)<1e-6*expected,"case %d: fallback density %v, not %v",n,volume.density,expected)
+                    testing.expectf(t,abs(volume.base-base)<1e-2,"case %d: fallback base %v, not %v",n,volume.base,base)
+                    testing.expect(t,abs(volume.falloff-f32(0.02*math.LN2))<1e-6)
+                } else {
+                    far_added=true
+                    testing.expect(t,volume.zone.mode==.Add && volume.zone.priority==3,"the second height fog adds past VolumetricFogDistance")
+                    expected:=f32(0.2/10*math.LN2*math.LN2*second_growth)
+                    testing.expectf(t,abs(volume.density-expected)<1e-5*expected,"case %d: fallback second density %v, not %v",n,volume.density,expected)
+                    second_base:=f32(min(height+3,ground)-bottom)
+                    testing.expectf(t,abs(volume.base-second_base)<1e-2,"case %d: fallback second base %v, not %v",n,volume.base,second_base)
+                    testing.expect(t,abs(volume.falloff-f32(0.01*math.LN2))<1e-6)
+                }
+                continue
+            }
             expected_glow:=([3]f32{}) if (test_case.volumetric && e.name!="Mist") else test_case.glow
             testing.expectf(t,volume.glow==expected_glow && volume.color==test_case.color && abs(volume.anisotropy-test_case.anisotropy)<1e-6,"case %d (%s): glow %v (expected %v), color %v, anisotropy %v",n,e.name,volume.glow,expected_glow,volume.color,volume.anisotropy)
             testing.expectf(t,abs(volume.start_distance-test_case.start_m)<1e-5,"case %d (%s): start_distance %v, not %v",n,e.name,volume.start_distance,test_case.start_m)
@@ -178,6 +201,8 @@ the_height_fog_of_an_unreal_level_fills_its_box_with_its_density_and_glow :: pro
         }
         testing.expectf(t,found,"case %d: the fog is an entity with the label of its actor",n)
         testing.expectf(t,added,"case %d: its second fog is another",n)
+        testing.expectf(t,far_found==test_case.volumetric,"case %d: volumetric fog emits its height-fog fallback",n)
+        testing.expectf(t,far_added==test_case.volumetric,"case %d: volumetric fog emits its second height-fog fallback",n)
     }
 }
 
@@ -252,14 +277,12 @@ under_a_sky_atmosphere_the_height_fog_glows_with_the_light_of_its_sky :: proc(t:
         for w in report.imports.warnings {
             testing.expectf(t,!strings.contains(w,"starts at the eye"),"case %d: unexpected start distance warning: %s",n,w)
         }
-        lobe,taken:=false,!test_case.volumetric
+        lobe:=false
         for w in report.imports.warnings {
             lobe||=strings.contains(w,"glow around its sun") && strings.contains(w,"left out")
-            taken||=strings.contains(w,"Unreal limits volumetric fog") && strings.contains(w,"albedo")
         }
-        has_lobe:=!test_case.volumetric && test_case.directional!={}
+        has_lobe:=test_case.directional!={}
         testing.expectf(t,lobe==has_lobe,"case %d: what remains of the glow around the sun is a warning",n)
-        testing.expectf(t,taken,"case %d: the warning of its volumetric fog says what was taken",n)
         types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
         scene:asset.Scene
         if !testing.expect_value(t,asset.scene_load(&scene,&types,report.scene_path),asset.Error.None) {return}
@@ -269,11 +292,19 @@ under_a_sky_atmosphere_the_height_fog_glows_with_the_light_of_its_sky :: proc(t:
             if _,imported=asset.scene_get(&scene,asset.scene_entity(&scene,row).id,"Sun",render.Sun);imported {break}
         }
         if !testing.expectf(t,imported,"case %d: the sun is imported",n) {continue}
-        found:=false
+        found,far_found:=false,false
         for row in 0..<asset.scene_entity_count(&scene) {
             e:=asset.scene_entity(&scene,row)
             volume,ok:=asset.scene_get(&scene,e.id,"Fog_Volume",fog.Fog_Volume)
-            if !ok || e.name!="Mist" {continue}
+            if !ok {continue}
+            if e.name=="Mist height fog" {
+                far_found=true
+                sky:=volume.glow-inscattering
+                for c in 0..<3 {testing.expectf(t,abs(sky[c]-test_case.sky[c])<=0.05*max(test_case.sky[c],0.01),"case %d: fallback sky adds %v to the glow, not %v",n,sky,test_case.sky)}
+                testing.expectf(t,volume.color=={} && volume.anisotropy==0,"case %d: fallback height fog scatters no light: %v %v",n,volume.color,volume.anisotropy)
+                continue
+            }
+            if e.name!="Mist" {continue}
             found=true
             if test_case.volumetric {
                 testing.expectf(t,volume.color=={1,1,1} && abs(volume.anisotropy-0.2)<1e-6 && volume.glow=={},"case %d: volumetric fog uses albedo/anisotropy/emissive: %v %v %v",n,volume.color,volume.anisotropy,volume.glow)
@@ -284,6 +315,7 @@ under_a_sky_atmosphere_the_height_fog_glows_with_the_light_of_its_sky :: proc(t:
             testing.expectf(t,volume.color=={} && volume.anisotropy==0,"case %d: the height fog scatters no light of the scene: %v %v",n,volume.color,volume.anisotropy)
         }
         testing.expectf(t,found,"case %d: the fog is an entity",n)
+        testing.expectf(t,far_found==test_case.volumetric,"case %d: volumetric fog has a height-fog fallback",n)
     }
 }
 
@@ -332,5 +364,96 @@ the_imported_height_fog_lets_through_what_unreals_does :: proc(t:^testing.T) {
         }
         mirai:=math.exp(-stopped)
         testing.expectf(t,abs(mirai-unreal)<1e-3,"%v m rising %v: the imported fog lets through %v, Unreal %v",c.d,c.rise,mirai,unreal)
+    }
+}
+
+// UE5 ExponentialHeightFog with bEnableVolumetricFog enabled (CyberAlley_WP):
+// volumetric for VolumetricFogDistance (16 m) with VolumetricFogExtinctionScale 5
+// and glow 0, then past 16 m falls back to height fog with teal
+// FogInscatteringLuminance (0, 0.671875, 0.895833) at height-fog density.
+@(test)
+volumetric_fog_falls_back_to_height_fog_inscattering_past_volumetric_distance :: proc(t:^testing.T) {
+    Case :: struct {start_cm,vol_dist_cm,expected_far_start_m:f32}
+    cases:=[]Case{
+        {start_cm=200,vol_dist_cm=1600,expected_far_start_m=16},
+        {start_cm=3000,vol_dist_cm=1600,expected_far_start_m=30},
+    }
+    teal:=[4]f32{0,0.671875,0.895833,1}
+    directory,_:=os.temp_directory(context.temp_allocator)
+    for tc,n in cases {
+        top:=fmt.tprintf("%s/mirai-fog-fallback-%d-%d",directory,os.get_pid(),n)
+        os.remove_all(top)
+        defer os.remove_all(top)
+        root:=fmt.tprintf("%s/project",top)
+        os.make_directory_all(root)
+        m:=project.manifest_default("Alley")
+        project.manifest_write(project.path(root,project.PROJECT_FILE,allocator=context.temp_allocator),&m)
+        os.make_directory_all(fmt.tprintf("%s/assets/Unreal/Content/Maps",root))
+        l:=fixture.level_begin("/Game/Maps/Alley")
+        versions:=make([]fixture.Version,2,context.temp_allocator)
+        versions[0]={unreal.RELEASE_OBJECT_VERSION,44}
+        versions[1]={unreal.UE5_MAIN_STREAM_VERSION,59}
+        l.w.desc.versions=versions
+        for corner,i in ([2][3]f64{{-10000,-10000,-1000},{10000,10000,5000}}) {
+            marker:=fixture.actor_add(&l,fixture.engine_class(&l.w,"Actor"),fmt.tprintf("Actor_%d",i),fmt.tprintf("Corner %d",i))
+            placed:=fixture.bytes_make()
+            fixture.vector_property(&placed,&l.w,"RelativeLocation",corner)
+            fixture.actor_set(&l,marker,fixture.component_add(&l,marker,fixture.engine_class(&l.w,"SceneComponent"),"DefaultSceneRoot",placed))
+        }
+        actor:=fixture.actor_add(&l,fixture.engine_class(&l.w,"ExponentialHeightFog"),"ExponentialHeightFog_0","AlleyFog")
+        props:=fixture.bytes_make()
+        fixture.vector_property(&props,&l.w,"RelativeLocation",{295,-54,135})
+        fixture.float_property(&props,&l.w,"FogDensity",0.035)
+        fixture.float_property(&props,&l.w,"FogHeightFalloff",1.125)
+        fixture.linear_color_property(&props,&l.w,"FogInscatteringLuminance",teal)
+        fixture.float_property(&props,&l.w,"StartDistance",tc.start_cm)
+        fixture.bool_property(&props,&l.w,"bEnableVolumetricFog",true)
+        fixture.float_property(&props,&l.w,"VolumetricFogExtinctionScale",5)
+        fixture.float_property(&props,&l.w,"VolumetricFogDistance",tc.vol_dist_cm)
+        fixture.actor_set(&l,actor,fixture.component_add(&l,actor,fixture.engine_class(&l.w,"ExponentialHeightFogComponent"),"HeightFogComponent0",props))
+        level_path:=fmt.tprintf("%s/assets/Unreal/Content/Maps/Alley.umap",root)
+        _=os.write_entire_file(level_path,fixture.level_bytes(&l))
+        provider:=fog_unreal_default().provider
+        imports:=fixture.store_open(root)
+        defer fixture.store_close(imports)
+        report,error:=unreal_scene.level_import(level_path,fixture.into(root,imports),provider.translators[:provider.count],"-")
+        if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
+        defer unreal_scene.level_report_destroy(&report)
+        types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+        scene:asset.Scene
+        if !testing.expect_value(t,asset.scene_load(&scene,&types,report.scene_path),asset.Error.None) {return}
+        defer asset.scene_destroy(&scene)
+
+        near_ok,far_ok:=false,false
+        for row in 0..<asset.scene_entity_count(&scene) {
+            e:=asset.scene_entity(&scene,row)
+            v,ok:=asset.scene_get(&scene,e.id,"Fog_Volume",fog.Fog_Volume)
+            if !ok {continue}
+            switch e.name {
+            case "AlleyFog":
+                near_ok=true
+                testing.expect_value(t,v.start_distance,f32(0))
+                testing.expect_value(t,v.color,[3]f32{1,1,1})
+                testing.expect_value(t,v.glow,[3]f32{0,0,0})
+                expected:=f32(volumetric_rate(0.035,5))
+                testing.expectf(t,abs(v.density-expected)<1e-6*expected,"case %d: volumetric density %v, expected %v",n,v.density,expected)
+            case "AlleyFog height fog":
+                far_ok=true
+                testing.expect_value(t,v.zone.mode,evolume.Zone_Mode.Replace)
+                testing.expect_value(t,v.zone.priority,i32(2))
+                testing.expectf(t,abs(v.start_distance-tc.expected_far_start_m)<1e-5,"case %d: far start %v, expected %v",n,v.start_distance,tc.expected_far_start_m)
+                testing.expect_value(t,v.color,[3]f32{0,0,0})
+                testing.expect_value(t,v.anisotropy,f32(0))
+                testing.expect_value(t,v.glow,teal.rgb)
+                expected:=f32(fog_density_rate(0.035))
+                testing.expectf(t,abs(v.density-expected)<1e-6*expected,"case %d: height density %v, expected %v",n,v.density,expected)
+                expected_falloff:=f32(fog_falloff_rate(1.125))
+                testing.expectf(t,abs(v.falloff-expected_falloff)<1e-6,"case %d: height falloff %v, expected %v",n,v.falloff,expected_falloff)
+            case:
+                testing.expectf(t,false,"case %d: unexpected fog volume %s",n,e.name)
+            }
+        }
+        testing.expectf(t,near_ok,"case %d: volumetric fog entity present",n)
+        testing.expectf(t,far_ok,"case %d: height-fog fallback entity present",n)
     }
 }
