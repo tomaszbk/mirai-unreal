@@ -9,6 +9,7 @@ import "core:strconv"
 import "core:strings"
 import csync "core:sync"
 import "core:thread"
+import "core:time"
 
 // What talks to Fab runs in a thread of its own, one job at a time: the
 // editor starts it and polls it between frames.
@@ -39,7 +40,10 @@ Job :: struct {
     // Once done:
     problem:string,
     name:string,          // of the account
-    url:string,           // Sign_In: the Epic page it waits at, once url_ready
+    // Sign_In, once url_ready: the Epic page it waits at, the code the page
+    // asks for and when the code expires.
+    url,code:string,
+    expires:time.Tick,
     url_ready:bool,
     listings:[]Listing,   // Library
     formats:[]Format,     // Contents
@@ -141,9 +145,12 @@ job_work :: proc(job:^Job) {
     a:=virtual.arena_allocator(&job.arena)
     defer csync.atomic_store(&job.done,true)
     if job.kind==.Sign_In {
+        // A session that is kept, or renews, is signed in already.
+        if kept,found,_:=session_load(a);found {job.name=kept.display_name;return}
         d,problem:=sign_in_begin(a)
         if problem!="" {job.problem=problem;return}
-        job.url=d.url
+        job.url,job.code=d.url,d.user_code
+        job.expires=time.tick_add(time.tick_now(),time.Duration(max(d.expires_in,0))*time.Second)
         csync.atomic_store(&job.url_ready,true)
         browser_open(d.url)
         s:Session

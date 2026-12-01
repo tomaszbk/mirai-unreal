@@ -7,9 +7,11 @@ imported as it lands.
 
 ## Workflow
 
-1. **Sign in.** `unreal.fab.sign_in` (or the panel's button) opens an Epic page in the browser and
-   waits until the user signs in there and accepts; nothing is copied back. The page is that of a
-   device code, and the session it gives is traded for one of the client Fab takes. That session
+1. **Sign in.** `unreal.fab.sign_in` (or the panel's button) answers `signed_in` when a session
+   is kept, or else opens an Epic page in the browser and answers at once with its `url`, `code`
+   and `expires_in`; the sign in goes on until the user signs in there and accepts, which
+   `unreal.fab.status` tells, and nothing is copied back. The page is that of a device code, and
+   the session it gives is traded for one of the client Fab takes. That session
    is kept in the configuration folder of the user (`mirai/epic-session.json`, readable only by
    the user) and its access renews itself with its refresh token; `unreal.fab.sign_out` ends it
    at Epic, so that its tokens stop working wherever they are, and forgets it.
@@ -47,7 +49,9 @@ or a file of another format, and the folder.
   folder, never on the command line. The chunks wait in `.mirai/tmp/fab` of the project and are
   removed once the download ends.
 - One job runs at a time, in its own thread; a method waits for it up to `seconds` and otherwise
-  answers what it is doing (`unreal.fab.status`). Every method first takes the job that ended: an
+  answers what it is doing (`unreal.fab.status`). The methods are served one after the other, so
+  none waits for the user: `sign_in` answers once the page is given. A request ends within
+  `SEND_SECONDS`, and every one gives up on a server that does not take it in `CONNECT_SECONDS`. Every method first takes the job that ended: an
   editor without a window runs no frames between calls.
 - Each file is written once, part after part, and hashed as it is written; a chunk is held only
   while it is decoded.

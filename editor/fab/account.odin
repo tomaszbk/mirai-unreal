@@ -50,6 +50,7 @@ session_authorization :: proc(s:Session) -> string {return fmt.tprintf("bearer %
 // A sign in that waits for the user at the Epic page of url.
 Device_Code :: struct {
     url:string `json:"verification_uri_complete"`,
+    user_code:string `json:"user_code"`, // what the page asks for, and its address holds
     device_code:string `json:"device_code"`,
     expires_in:int `json:"expires_in"`, // s
     interval:int `json:"interval"`,     // s between asks

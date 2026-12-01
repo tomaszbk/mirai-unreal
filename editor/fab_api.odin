@@ -11,9 +11,7 @@ import "project:plugins/unreal/editor/fab"
 FAB_SECONDS :: 600 // a method waits for its job by default
 FAB_FILES_MAX :: 5000 // entries an answer lists
 
-Fab_Sign_In_Params :: struct {
-    seconds:int `mirai:"optional,min=1,max=7200,unit=s,label=How long it waits for the user to sign in at the Epic page; past that it answers working and the sign in goes on"`,
-}
+FAB_PAGE_SECONDS :: 90 // a sign in waits for Epic to give its page: past the timeouts of its requests
 
 Fab_Status :: struct {
     signed_in:bool `mirai:"label=The account is signed in, as far as the last job knew"`,
@@ -21,6 +19,8 @@ Fab_Status :: struct {
     working:string `mirai:"label=What the job that runs does; empty when none runs"`,
     message:string `mirai:"label=What the last job said"`,
     url:string `mirai:"label=The Epic page a sign in that runs waits at, which it opened in the browser"`,
+    code:string `mirai:"label=The code that page asks for, which its address already holds"`,
+    expires_in:int `mirai:"unit=s,label=Until the code of the page expires"`,
 }
 
 Fab_Library_Params :: struct {
@@ -81,11 +81,10 @@ fab_api_register :: proc(s:^editor.Session) {
     editor.command_bind(s,{name="unreal_fab",label="Fab",icon=.Import,menu=.View,group=editor.MENU_GROUP_PLUGINS,state=fab_panel_state,
         view=proc(s:^editor.Session) {if f:=fab_of(s);f!=nil {f.open=!f.open}},
     })
-    sign_in:=Fab_Sign_In_Params{seconds=FAB_SECONDS}
     library:=Fab_Library_Params{seconds=FAB_SECONDS}
     contents:=Fab_Contents_Params{seconds=FAB_SECONDS}
     download:=Fab_Download_Params{seconds=FAB_SECONDS}
-    editor.api_method_register(s,{name="unreal.fab.sign_in",summary="Signs the editor in to the Fab account of the user: opens an Epic page in the browser and waits until the user signs in there and accepts. The session stays in the configuration folder of the user, not in the project.",params=type_info_of(Fab_Sign_In_Params),result=type_info_of(Fab_Status),defaults=&sign_in,run=fab_api_sign_in})
+    editor.api_method_register(s,{name="unreal.fab.sign_in",summary="Signs the editor in to the Fab account of the user: answers signed_in when a session is kept, or else the Epic page it opened in the browser, at once. The sign in goes on until the user accepts there or the code expires; unreal.fab.status says when it is signed in. The session stays in the configuration folder of the user, not in the project.",result=type_info_of(Fab_Status),run=fab_api_sign_in})
     editor.api_method_register(s,{name="unreal.fab.sign_out",summary="Ends the Fab session of the user at Epic, so that its tokens stop working wherever they are, and forgets it.",result=type_info_of(Fab_Status),run=fab_api_sign_out})
     editor.api_method_register(s,{name="unreal.fab.status",summary="Whether the Fab account is signed in, what the job that runs does and what the last one said.",result=type_info_of(Fab_Status),flags={.Read_Only},run=fab_api_status})
     editor.api_method_register(s,{name="unreal.fab.library",summary="The listings of the Fab library of the account that come in the Unreal format.",params=type_info_of(Fab_Library_Params),result=type_info_of(Fab_Library_Result),defaults=&library,flags={.Read_Only},run=fab_api_library})
@@ -118,7 +117,10 @@ fab_status_fill :: proc(f:^Unreal_Fab,out:^Fab_Status,call:^api.Call) {
     out.name=strings.clone(base.text_get(f.name[:]),call.allocator)
     out.message=strings.clone(base.text_get(f.message[:]),call.allocator)
     if f.job!=nil {out.working=strings.clone(fab_doing(f.job),call.allocator)}
-    if f.job!=nil && f.job.kind==.Sign_In && csync.atomic_load(&f.job.url_ready) {out.url=strings.clone(f.job.url,call.allocator)}
+    if f.job!=nil && f.job.kind==.Sign_In && csync.atomic_load(&f.job.url_ready) {
+        out.url,out.code=strings.clone(f.job.url,call.allocator),strings.clone(f.job.code,call.allocator)
+        out.expires_in=max(int(time.duration_seconds(time.tick_diff(time.tick_now(),f.job.expires))),0)
+    }
 }
 
 // The storage of a call, with the job that ended taken, or nil once it failed.
@@ -163,13 +165,22 @@ fab_api_sign_out :: proc(s:^editor.Session,call:^api.Call) {
     fab_status_fill(f,api.call_result(call,Fab_Status),call)
 }
 
+// Answers once the page is given: the calls are served one after the other, so
+// a wait for the user would leave every other method unanswered meanwhile.
 @(private)
 fab_api_sign_in :: proc(s:^editor.Session,call:^api.Call) {
-    p:=api.call_params(call,Fab_Sign_In_Params)
     f:=fab_call(s,call)
     if f==nil {return}
-    if !fab_call_start(s,f,call,{kind=.Sign_In}) {return}
-    if fab_wait(s,p.seconds) && !fab_call_ended(f,call) {return}
+    if f.job==nil || f.job.kind!=.Sign_In {
+        if !fab_call_start(s,f,call,{kind=.Sign_In}) {return}
+    }
+    page_pending :: proc(s:^editor.Session,user:rawptr) -> bool {
+        f:=fab_of(s)
+        if f==nil {return false}
+        unreal_fab_poll(s,f)
+        return f.job!=nil && !csync.atomic_load(&f.job.url_ready)
+    }
+    if editor.api_wait(s,FAB_PAGE_SECONDS,nil,page_pending,"asking Epic for a sign in") && f.job==nil && !fab_call_ended(f,call) {return}
     fab_status_fill(f,api.call_result(call,Fab_Status),call)
 }
 

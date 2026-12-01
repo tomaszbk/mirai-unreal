@@ -15,6 +15,8 @@ import "mirai:std/subprocess"
 
 USER_AGENT :: "UELauncher/17.0.1-37584233+++Portal+Release-Live Windows/10.0.19043.1.0.64bit"
 PARALLEL :: 16 // files a download fetches at once
+CONNECT_SECONDS :: 15 // a request waits for the server to take it
+SEND_SECONDS :: 60    // a request of http_send waits for its whole answer
 
 Request :: struct {
     url:string,
@@ -24,6 +26,7 @@ Request :: struct {
     basic:string,         // user:password, "" for none
     form:string,          // a body urlencoded, "" for none
     json:string,          // a body of JSON, "" for none
+    seconds:int,          // its whole answer may take; 0 is SEND_SECONDS
 }
 
 Response :: struct {status:int,body:[]u8}
@@ -40,6 +43,7 @@ http_send :: proc(request:Request,allocator:=context.allocator) -> (response:Res
     config_line(&config,"url",request.url)
     config_line(&config,"output",body)
     config_line(&config,"write-out","%{http_code}")
+    config_line(&config,"max-time",fmt.tprint(request.seconds if request.seconds>0 else SEND_SECONDS))
     if request.post {config_line(&config,"request","POST")}
     if request.method!="" {config_line(&config,"request",request.method)}
     if request.authorization!="" {config_line(&config,"header",fmt.tprintf("Authorization: %s",request.authorization))}
@@ -94,6 +98,7 @@ config_common :: proc(b:^strings.Builder) {
     config_line(b,"silent","")
     config_line(b,"show-error","")
     config_line(b,"location","")
+    config_line(b,"connect-timeout",fmt.tprint(CONNECT_SECONDS))
     config_line(b,"user-agent",USER_AGENT)
 }
 

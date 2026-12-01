@@ -2,12 +2,14 @@ package fab
 
 import "core:fmt"
 import "core:hash"
+import "core:net"
 import "core:math/rand"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:testing"
+import "core:time"
 import fixture "project:plugins/unreal/editor/fixture/files"
 import "mirai:std/base"
 
@@ -217,6 +219,20 @@ a_manifest_or_a_chunk_that_is_wrong_is_refused :: proc(t:^testing.T) {
             for file in n.files {testing.expect(t,name_safe(file.name))}
         }
     }
+}
+
+// A server that takes the request and never answers ends it with a problem
+// once its time runs out, instead of holding what sent it.
+@(test)
+a_request_a_server_never_answers_ends_in_its_time :: proc(t:^testing.T) {
+    listener,listen_error:=net.listen_tcp({net.IP4_Loopback,0})
+    if !testing.expect_value(t,listen_error,nil) {return}
+    defer net.close(listener)
+    endpoint,_:=net.bound_endpoint(listener)
+    started:=time.tick_now()
+    _,problem:=http_send({url=fmt.tprintf("http://127.0.0.1:%d/token",endpoint.port),post=true,form="a=b",seconds=1},context.temp_allocator)
+    testing.expect(t,problem!="","a request that is not answered has a problem")
+    testing.expectf(t,time.tick_since(started)<20*time.Second,"it took %v",time.tick_since(started))
 }
 
 // Names that leave the folder they are written to are refused.
