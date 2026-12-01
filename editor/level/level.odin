@@ -227,16 +227,39 @@ named :: proc(d:^Document,p:^unreal.Package,name:unreal.Name_Ref) -> string {
 // The AttachParent and socket of every component, once all are known.
 @(private)
 components_resolve :: proc(d:^Document) -> unreal.Error {
+    by_path:map[string]int
+    indexed:=false
     for &component,index in d.components {
         found,error:=property(d,component.ref,"AttachParent")
         if error.code==.Out_Of_Memory {return error}
         if error.code==.None && found.property!=nil {
             value,value_error:=unreal.property_value(found.pkg,found.property)
-            if value_error.code==.None && value.kind==.Object && value.object>0 {
+            if value_error.code==.None && value.kind==.Object && value.object!=0 {
                 if found.origin==.Authored {
-                    if at,ok:=d.by_ref[{component.ref.pkg,value.object}];ok {component.parent=at}
-                } else {
+                    if value.object>0 {
+                        if at,ok:=d.by_ref[{component.ref.pkg,value.object}];ok && at!=index {component.parent=at}
+                    } else {
+                        if !indexed {
+                            indexed=true
+                            by_path=components_by_path(d)
+                        }
+                        if path,path_error:=unreal.reference_path(found.pkg,value.object,context.temp_allocator);path_error.code==.None {
+                            if at,ok:=by_path[strings.to_lower(path,context.temp_allocator)];ok && at!=index {component.parent=at}
+                        } else if path_error.code==.Out_Of_Memory {return path_error}
+                        if component.parent<0 {
+                            if target,native,target_error:=import_target(d,found.pkg,value.object,false);target_error.code==.Out_Of_Memory {
+                                return target_error
+                            } else if target_error.code==.None && !native {
+                                if at,ok:=d.by_ref[target];ok && at!=index {component.parent=at}
+                            }
+                        }
+                    }
+                } else if value.object>0 {
                     component.parent=sibling_of_template(d,index,found.pkg,value.object)
+                } else if target,native,target_error:=import_target(d,found.pkg,value.object,false);target_error.code==.Out_Of_Memory {
+                    return target_error
+                } else if target_error.code==.None && !native {
+                    component.parent=sibling_of_template(d,index,library_package(d.library,int(target.pkg)),target.object)
                 }
             }
         }
@@ -253,6 +276,20 @@ components_resolve :: proc(d:^Document) -> unreal.Error {
         }
     }
     return {}
+}
+
+// Every component by its lowercase Unreal object path, for cross-package
+// AttachParent imports of external actors in World Partition.
+@(private)
+components_by_path :: proc(d:^Document) -> (by_path:map[string]int) {
+    by_path=make(map[string]int,len(d.components),context.temp_allocator)
+    for component,index in d.components {
+        p:=library_package(d.library,int(component.ref.pkg))
+        if path,error:=unreal.reference_path(p,component.ref.object,context.temp_allocator);error.code==.None {
+            by_path[strings.to_lower(path,context.temp_allocator)]=index
+        }
+    }
+    return
 }
 
 // The component of the same actor whose archetype is object of package q:
