@@ -18,9 +18,10 @@ Body_Trace :: enum u8 {
 
 Body_Shape_Kind :: enum u8 {Box,Sphere,Capsule,Convex}
 
-// A box: its half sizes. A sphere: its radius in x. A capsule: its radius in
-// x and half the length of its segment in y, along its Z. A convex: its
-// points, already placed in the mesh.
+// A box: its half sizes. A sphere: its radius in x. A capsule: its radius at
+// -Z in x, half the length of its segment in y along its Z, and its radius at
+// +Z in z when tapered (0 when uniform). A convex: its points, already placed
+// in the mesh.
 Body_Shape :: struct {
     kind:Body_Shape_Kind,
     center:[3]f32,
@@ -37,7 +38,7 @@ Body :: struct {
     shapes:[]Body_Shape,
     trace:Body_Trace,
     profile:string,  // CollisionProfileName of its DefaultInstance; "" when it does not say
-    left_out:int,    // tapered capsules and level sets, which have no Mirai shape
+    left_out:int,    // level sets, which have no Mirai shape
 }
 
 // The BodySetup an export references; an empty body without one. Everything
@@ -105,7 +106,13 @@ body_read :: proc(p:^unreal.Package,setup:unreal.Object_Ref,allocator:=context.a
     for &capsule in elements(p,&geometry,"SphylElems",&error) {
         if !collides(p,&capsule) {continue}
         radius,length:=real_of(p,&capsule,"Radius",1,&error),real_of(p,&capsule,"Length",1,&error)
-        append(&shapes,Body_Shape{kind=.Capsule,center=center(p,&capsule,&error),rotation=turn(p,&capsule,&error),size={f32(radius),f32(length)*0.5,0}})
+        append(&shapes,Body_Shape{kind=.Capsule,center=center(p,&capsule,&error),rotation=turn(p,&capsule,&error),size={f32(radius),f32(length)*0.5,f32(radius)}})
+    }
+    for &capsule in elements(p,&geometry,"TaperedCapsuleElems",&error) {
+        if !collides(p,&capsule) {continue}
+        // TaperedCapsuleElem places Radius0 at +Z and Radius1 at -Z.
+        r0,r1,length:=real_of(p,&capsule,"Radius0",1,&error),real_of(p,&capsule,"Radius1",1,&error),real_of(p,&capsule,"Length",1,&error)
+        append(&shapes,Body_Shape{kind=.Capsule,center=center(p,&capsule,&error),rotation=turn(p,&capsule,&error),size={f32(r1),f32(length)*0.5,f32(r0)}})
     }
     for &convex in elements(p,&geometry,"ConvexElems",&error) {
         if !collides(p,&convex) {continue}
@@ -125,7 +132,7 @@ body_read :: proc(p:^unreal.Package,setup:unreal.Object_Ref,allocator:=context.a
         }
         append(&shapes,Body_Shape{kind=.Convex,rotation=1,points=points})
     }
-    for name in ([]string{"TaperedCapsuleElems","LevelSetElems","SkinnedLevelSetElems"}) {body.left_out+=len(elements(p,&geometry,name,&error))}
+    for name in ([]string{"LevelSetElems","SkinnedLevelSetElems"}) {body.left_out+=len(elements(p,&geometry,name,&error))}
     if error.code!=.None {return}
     for shape in shapes {
         for value in shape.size {if value-value!=0 || value<0 {return {},{.Malformed,item.data.offset,"a shape of the body setup has a size that is not a positive number"}}}

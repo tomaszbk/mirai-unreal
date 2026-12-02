@@ -43,9 +43,9 @@ library (`editor.provided_all`).
   folder of the map's import), `entity_make` (at the root of a section, where the world transform
   puts it), `actor_entity`, `actor_key` and `component_set` (the scene), and `warn`.
 - A bridge is declared like any editor plugin: a storage with the provider and its default
-  (`Terrain_Unreal`, `Foliage_Unreal`, `Physics_Unreal`, `Shapes_Unreal`, `Fog_Unreal`,
-  `Lens_Unreal`, `Navigation_Unreal`, `Vfx_Unreal`, `Fluids_Unreal`). Without the bridge for a
-  class, its actors are warnings saying which plugin to enable.
+  (`Terrain_Unreal`, `Foliage_Unreal`, `Physics_Unreal`, `Cloth_Unreal`, `Shapes_Unreal`,
+  `Fog_Unreal`, `Lens_Unreal`, `Navigation_Unreal`, `Vfx_Unreal`, `Fluids_Unreal`). Without the
+  bridge for a class, its actors are warnings saying which plugin to enable.
 
 ## Terrain (`unreal_terrain`)
 
@@ -150,6 +150,20 @@ source with `Pcg_Graph`, `Volume` and `Foliage`.
     which takes the colliders the imported mesh stores, each shape as authored; a mesh that stores
     none collides with its triangles, or with convex pieces of them when it simulates.
   - `bSimulatePhysics` gives a dynamic `Rigid_Body`.
+
+## Cloth (`unreal_cloth`)
+
+Bridges `unreal` with Mirai's `cloth` plugin (`automatic: true`, editor-only).
+
+- `SkeletalMeshComponent` (`Cloth_Unreal`): reads `MeshClothingAssets` (`UClothingAssetCommon`:
+  `LodData[0].PhysicalMeshData` vertices, normals, indices and `WeightMaps`, `ClothConfigs`
+  `ChaosClothConfig` / `ChaosClothSharedSimConfig` / `ClothConfigNv`, and `PhysicsAsset`
+  `SkeletalBodySetups` spheres and capsules), writes the single-sheet simulation proxy as a native
+  `.mesh` asset with normalized `MaxDistance` encoded in vertex color R and A (`Has_Colors`), and
+  attaches `Cloth` (`proxy`, `weight_mode = .Vertex_Color_A`, `max_distance`, damping, drag, lift,
+  stiffness, backstop) and bone-local `Cloth_Colliders` mapped to the skeleton's joint indices.
+- Cooked bridge (`decode/cooked.odin`): consumes `ue5parse cloth` JSON (`ue5parse.cloth/1`) and
+  produces the same native proxy `.mesh`, `Cloth`, and bone-local `Cloth_Colliders`.
 
 ## Spline meshes (`unreal_shapes`)
 

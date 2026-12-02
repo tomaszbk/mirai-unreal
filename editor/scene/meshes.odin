@@ -477,6 +477,10 @@ mesh_import :: proc(c:^Context,path:string) -> (m:Mesh_Import,ok:bool) {
         return
     }
     m.id=report.mesh_ids[row]
+    if len(report.skeleton_ids)>0 {
+        skel_idx:=model.meshes[row].skeleton
+        if skel_idx>=0 && skel_idx<len(report.skeleton_ids) {m.skeleton=report.skeleton_ids[skel_idx]} else {m.skeleton=report.skeleton_ids[0]}
+    }
     m.slot_ids=make([]u32,len(slots),context.temp_allocator)
     m.slot_materials=make([]base.Asset_Id,len(slots),context.temp_allocator)
     for slot,i in slots {

@@ -168,6 +168,7 @@ Sun_Candidate :: struct {entity:base.Entity_Id,section:int,brightness:f32}
 // the id of each slot (Unreal's index plus one) and its own material.
 Mesh_Import :: struct {
     id:base.Asset_Id,
+    skeleton:base.Asset_Id,
     slot_ids:[]u32,
     slot_materials:[]base.Asset_Id,
     ok:bool,

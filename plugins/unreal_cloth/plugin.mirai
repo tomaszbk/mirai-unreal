@@ -1,0 +1,7 @@
+{
+  "name": "unreal_cloth",
+  "version": "0.1.0",
+  "dependencies": ["unreal", "cloth"],
+  "parts": ["Editor"],
+  "automatic": true
+}
