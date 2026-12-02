@@ -262,7 +262,7 @@ an_unreal_map_imports_as_a_scene_of_its_project :: proc(t:^testing.T) {
     scene_id:base.Asset_Id
     for pass in 0..<2 {
         state:=new(Map_State)
-        report,error:=maps.run(state,level,{root=mirai,store=&s,documents=documents},context.allocator)
+        report,error:=maps.run(state,level,"",{root=mirai,store=&s,documents=documents},context.allocator)
         maps.release(state,context.allocator)
         if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
         defer importer.report_destroy(&report)
@@ -273,9 +273,13 @@ an_unreal_map_imports_as_a_scene_of_its_project :: proc(t:^testing.T) {
         testing.expect(t,found!={},"the report lists the scene")
         testing.expect(t,len(report.assets)>1,"and the assets it names")
         if pass==0 {scene_id=found} else {testing.expect_value(t,found,scene_id)}
-        if testing.expect_value(t,len(report.programs),1) {
-            text,_:=os.read_entire_file(fmt.tprintf("%s/shaders/%s.slang",mirai,report.programs[0]),context.temp_allocator)
-            testing.expect(t,strings.contains(string(text),"#include \"unreal_noise.slang\""),"the program is a file of the project that includes Unreal's noise")
+        if pass==0 {
+            if testing.expect_value(t,len(report.programs),1) {
+                text,_:=os.read_entire_file(fmt.tprintf("%s/shaders/%s.slang",mirai,report.programs[0]),context.temp_allocator)
+                testing.expect(t,strings.contains(string(text),"#include \"unreal_noise.slang\""),"the program is a file of the project that includes Unreal's noise")
+            }
+        } else {
+            testing.expect_value(t,len(report.programs),0)
         }
     }
     testing.expect(t,os.exists(fmt.tprintf("%s/shaders/unreal_noise.slang",mirai)),"Unreal's noise is a file of the project")

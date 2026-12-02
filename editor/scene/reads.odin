@@ -44,11 +44,10 @@ import "mirai:std/jobs"
 // The share of the memory of the machine a level import leaves free: reading
 // ahead waits for it, and the images of the level are let go (images_trim).
 MEMORY_FLOOR :: 0.15
-// Bytes of the textures decoded for the materials of a level (builder_bytes) and of the
-// textures built for its packages that its import keeps for the next ones: what it holds
-// follows the packages it writes next, not the number it wrote.
+// Bytes of the textures decoded for the materials of a level (builder_bytes)
+// that its import keeps for the next ones: what it holds follows the packages
+// it writes next, not the number it wrote.
 IMAGES_BUDGET :: 2<<30
-BUILT_BUDGET :: 1<<30
 READ_COST :: 34 // a 69 MB StaticMesh of Nanite (Jungle_HollowTree1) reads and builds within 2.3 GB
 
 // Passed: started, and the translation asked for a later package first.
@@ -204,7 +203,6 @@ read_run :: proc(read:^Read,worker:int) {
         read.error={error.code,strings.clone(error.message,allocator)}
         return
     }
-    material_write.built_cook(&read.c.built,&model,options)
     read.model=model
 }
 
@@ -237,8 +235,7 @@ materials_run :: proc(read:^Read,worker:int) {
         if object,found:=material.object_find(c.lib,path);found {
             if t,error:=material.translate(c.lib,object,{reads=c.format_options.reads,writers=c.writers},context.temp_allocator);error.code==.None {
                 material_write.builder_room(&c.images)
-                m:=material_write.material_build(&c.images,&t,&decoder)
-                material_write.material_cook(&c.images,&m,&c.built,options)
+                _=material_write.material_build(&c.images,&t,&decoder)
                 material.translated_destroy(&t)
             }
         }

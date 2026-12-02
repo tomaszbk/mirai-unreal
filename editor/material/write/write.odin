@@ -463,34 +463,9 @@ row_of :: proc(b:^Builder,images:^[dynamic]importer.Imported_Image,rows_of:^map[
     return row,true
 }
 
-// Builds ahead the textures of the images of m that built does not hold, as
-// materials_write builds them for m alone, and keeps them in it. Called
-// holding the lock of b, which it lets go meanwhile.
-material_cook :: proc(b:^Builder,m:^Built_Material,built:^Built_Textures,options:importer.Import_Options) {
-    images:=make([dynamic]importer.Imported_Image,context.temp_allocator)
-    rows_of:=make(map[string]int,context.temp_allocator)
-    // Building ahead is a saving: what does not fit is built when written.
-    for key,kind in m.images {if _,ok:=row_of(b,&images,&rows_of,key,m.image_names[kind],material_cutoff(m,kind));!ok {return}}
-    for key in m.parameter_images {if _,ok:=row_of(b,&images,&rows_of,key,"",-1);!ok {return}}
-    if len(images)==0 {return}
-    model:=importer.Imported_Model{images=images[:]}
-    worker:=b.lib.worker
-    if b.lock!=nil {
-        b.outside+=1
-        sync.mutex_unlock(b.lock)
-    }
-    built_cook(built,&model,options)
-    importer.model_cooked_destroy(&model)
-    if b.lock!=nil {
-        sync.mutex_lock(b.lock)
-        b.outside-=1
-        b.lib.worker=worker
-        sync.cond_broadcast(&b.decoded)
-    }
-}
-
 // Writes the program source declares with the outputs, and info names it.
-program_store :: proc(outputs:^importer.Outputs,source:string,info:^asset.Material_Info) -> importer.Error {
+program_store :: proc(outputs:^importer.Outputs,source:string,info:^asset.Material_Info,allocator:=context.allocator) -> importer.Error {
+    context.allocator=allocator
     name,error:=importer.output_program(outputs,source)
     if error.code!=.None {return error}
     base.text_set(info.program[:],name)
@@ -547,7 +522,7 @@ sky_write :: proc(lib:^material.Library,path:string,below:[4]f32,outputs:^import
         b=&own
     }
     defer if b==&own {builder_destroy(&own)}
-    model:importer.Imported_Model
+    model:=importer.Imported_Model{space=importer.ENGINE_SPACE}
     image:importer.Imported_Image
     {
         if lock!=nil {sync.mutex_lock(lock)}
@@ -596,7 +571,7 @@ sky_made_write :: proc(name:string,sky:textures.Source,outputs:^importer.Outputs
     mem.dynamic_arena_init(&arena,allocator,allocator,block_size=1<<20,out_band_size=1<<20)
     defer mem.dynamic_arena_destroy(&arena)
     scratch:=mem.dynamic_arena_allocator(&arena)
-    model:importer.Imported_Model
+    model:=importer.Imported_Model{space=importer.ENGINE_SPACE}
     return image_output(outputs,&model,{name=strings.clone(name,scratch),made=sky},prefix,scratch)
 }
 
@@ -616,15 +591,14 @@ image_output :: proc(outputs:^importer.Outputs,model:^importer.Imported_Model,im
 // programs go to the shaders of the project (program_store). Importing the
 // same source again updates the same files and keeps what was changed in
 // them. shared, a builder over lib, keeps the textures it decodes for the
-// next; lock, when given, is held while lib and the builder are used. With
-// once, the textures are built ahead, each once for the import. The
+// next; lock, when given, is held while lib and the builder are used. The
 // report gives the ids by row, in allocator; the scratch of the call is over
-// the context allocator, which takes it back when the call returns.
-// Running out of memory is an error that names the materials.
+// the context allocator, which takes it back when the call returns. Running
+// out of memory is an error that names the materials.
 materials_write :: proc(
     lib:^material.Library,translated:[]material.Translated_Material,outputs:^importer.Outputs,
     prefix:string,options:importer.Import_Options={},allocator:=context.allocator,
-    shared:^Builder=nil,lock:^sync.Mutex=nil,decoder:^kraken.Decoder=nil,once:^Built_Textures=nil,
+    shared:^Builder=nil,lock:^sync.Mutex=nil,decoder:^kraken.Decoder=nil,
 ) -> (report:importer.Import_Report,error:importer.Error) {
     arena:mem.Dynamic_Arena
     mem.dynamic_arena_init(&arena,context.allocator,context.allocator,block_size=1<<20,out_band_size=1<<20)
@@ -638,7 +612,7 @@ materials_write :: proc(
     }
     defer if b==&own {builder_destroy(&own)}
 
-    model:importer.Imported_Model
+    model:=importer.Imported_Model{space=importer.ENGINE_SPACE}
     built,built_error:=make([]Built_Material,len(translated),scratch)
     if built_error!=nil {return {},materials_short(translated,prefix)}
     // The images of the builder stay where they are while the materials are written.
@@ -650,7 +624,7 @@ materials_write :: proc(
     for &t,i in translated {
         built[i]=material_build(b,&t,decoder)
         if t.program.name!="" {
-            if error:=program_store(outputs,t.program.source,&built[i].info);error.code!=.None {
+            if error:=program_store(outputs,t.program.source,&built[i].info,allocator);error.code!=.None {
                 return {},error
             }
         }
@@ -687,9 +661,10 @@ materials_write :: proc(
         sync.mutex_unlock(held)
         held=nil
     }
-    if once!=nil {built_cook(once,&model,options)}
-    report,error=importer.output_model(outputs,&model,allocator)
-    importer.model_cooked_destroy(&model)
+    {
+        context.allocator=allocator
+        report,error=importer.output_model(outputs,&model,allocator)
+    }
     if lock!=nil {
         sync.mutex_lock(lock)
         b.outside-=1

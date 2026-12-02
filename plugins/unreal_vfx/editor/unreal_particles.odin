@@ -162,8 +162,9 @@ particles_place :: proc(c:^unreal_scene.Context,a,k:int,niagara:bool,e:base.Enti
         if !made {return false}
     }
     targets:[UNREAL_EMITTERS_MAX]base.Entity_Id
+    emitters:[UNREAL_EMITTERS_MAX]vfx.Particle_Emitter
     for i in 0..<written.count {
-        shown:=vfx.Particle_Emitter{particle=written.ids[i],active=active,loop=written.loops[i],preview=true}
+        emitters[i]=vfx.Particle_Emitter{particle=written.ids[i],active=active,loop=written.loops[i],preview=true}
         target:=e
         if written.count>1 {
             child,child_made:=unreal_scene.entity_make(c,e,fmt.tprintf("%s/%d",key,i),written.names[i],mm.TRANSFORM_IDENTITY)
@@ -171,7 +172,6 @@ particles_place :: proc(c:^unreal_scene.Context,a,k:int,niagara:bool,e:base.Enti
             target=child
         }
         targets[i]=target
-        if !unreal_scene.component_set(c,target,"Particle_Emitter",&shown) {return false}
     }
     // The render targets the component gives the parameters of its system: a
     // grid that writes one is a texture of the world, which materials read by UV.
@@ -181,15 +181,6 @@ particles_place :: proc(c:^unreal_scene.Context,a,k:int,niagara:bool,e:base.Enti
     // or one an emitter writes and another reads), and the emitters it reads.
     keyed:=make(map[string]base.Entity_Id,allocator=context.temp_allocator)
     for i in 0..<written.count {
-        if len(written.grids[i])==0 && len(written.bindings[i])==0 {continue}
-        bind_add :: proc(c:^unreal_scene.Context,parent:base.Entity_Id,key,resource:string,target:base.Entity_Id,index:^int) -> bool {
-            b:=vfx.Particle_Binding{emitter=core.Entity(parent),entity=core.Entity(target)}
-            base.text_set(b.resource[:],resource)
-            be,made:=unreal_scene.entity_make(c,parent,fmt.tprintf("%s/bind_%d",key,index^),resource,mm.TRANSFORM_IDENTITY)
-            index^+=1
-            return made && unreal_scene.component_set(c,be,"Particle_Binding",&b)
-        }
-        sources:=0
         for grid in written.grids[i] {
             child,known:=keyed[grid.key]
             if !known {
@@ -209,7 +200,7 @@ particles_place :: proc(c:^unreal_scene.Context,a,k:int,niagara:bool,e:base.Enti
                     unreal_scene.texture_read_add(c,{texture=target,include="vfx_world_texture.slang",function="vfx_world_texture_uv",name=unique})
                 }
             }
-            if !bind_add(c,targets[i],key,grid.resource,child,&sources) {return false}
+            vfx.binding_set(&emitters[i],grid.resource,core.Entity(child))
         }
         for binding in written.bindings[i] {
             if !binding.level {continue}
@@ -219,11 +210,12 @@ particles_place :: proc(c:^unreal_scene.Context,a,k:int,niagara:bool,e:base.Enti
             for actor,other in d.actors {
                 if named=="" || object_numbered_name(d,actor.ref)!=named {continue}
                 if entity,placed:=unreal_scene.actor_entity(c,other);placed {
-                    if !bind_add(c,targets[i],key,binding.resource,entity,&sources) {return false}
+                    vfx.binding_set(&emitters[i],binding.resource,core.Entity(entity))
                 }
             }
             if named=="" {unreal_scene.warn(c,"%s: %s reads the mesh of no actor of the level",label,binding.resource)}
         }
+        if !unreal_scene.component_set(c,targets[i],"Particle_Emitter",&emitters[i]) {return false}
     }
     return true
 }

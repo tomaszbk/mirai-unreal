@@ -6,7 +6,7 @@ import "core:math"
 import "core:strings"
 
 // A Mirai Vfx resource a generated program declares (`//! resource <name> <kind>`),
-// which the emitter binds via Particle_Binding.
+// which the emitter binds inline on Particle_Emitter.bindings.
 Cooked_Vfx_Resource :: struct {
     name:string, // Mirai resource name (e.g. "skeleton", "skeleton_transform")
     kind:string, // Mirai resource kind ("bones", "transform")

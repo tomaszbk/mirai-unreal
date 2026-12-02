@@ -524,45 +524,6 @@ a_builder_holds_its_budget_whatever_the_number_of_materials :: proc(t:^testing.T
     }
 }
 
-// The table of the textures an import built holds at most its budget, the
-// last texture kept among them; one without a budget holds every one.
-@(test)
-an_import_keeps_the_textures_it_built_within_its_budget :: proc(t:^testing.T) {
-    COUNT :: 6
-    options:importer.Import_Options
-    options.textures=.Uncompressed
-    models:[COUNT]importer.Imported_Model
-    for &m,i in models {
-        texels:=make([]u8,16*16*4,context.temp_allocator)
-        for &v,j in texels {v=u8(j*7+i*31)}
-        m.images=slice.clone([]importer.Imported_Image{{name=fmt.tprintf("T_%d",i),made=textures.rgba8(texels,16,16),srgb=true}},context.temp_allocator)
-        importer.model_cook(&m,options)
-        if !testing.expect(t,m.images[0].cooked!=nil && m.images[0].cooked.error==.None) {return}
-    }
-    defer for &m in models {importer.model_cooked_destroy(&m)}
-    one:=0
-    for level in models[0].images[0].cooked.built.mips {one+=len(level)}
-    for budget in ([2]int{0,2*one}) {
-        once:Built_Textures
-        built_init(&once,context.allocator,budget)
-        defer built_destroy(&once)
-        for &m,i in models {
-            built_keep(&once,&m,options)
-            if budget==0 {
-                testing.expect_value(t,len(once.by_key),i+1)
-            } else {
-                testing.expectf(t,once.bytes<=budget && len(once.by_key)>=1,"%d bytes held of %d",once.bytes,budget)
-            }
-        }
-        // The last one kept is taken by the next model that has it.
-        again:=importer.Imported_Model{images=slice.clone(models[COUNT-1].images,context.temp_allocator)}
-        again.images[0].cooked=nil
-        built_take(&once,&again,options)
-        testing.expect(t,again.images[0].cooked!=nil,"the last texture kept is a copy")
-        importer.model_cooked_destroy(&again)
-    }
-}
-
 // Gives what parent gives for the first left allocations, and then nothing.
 @(private="file")
 Failing :: struct {left:int,parent:mem.Allocator}
@@ -640,36 +601,6 @@ materials_write_out_of_memory_is_an_error_that_names_the_material :: proc(t:^tes
         written=allowed==1<<30
     }
     testing.expect(t,written,"with enough memory the materials are written")
-}
-
-// An image built for one model is a copy for the next model that has it,
-// with the same options, and is not built again.
-@(test)
-an_import_builds_each_texture_once :: proc(t:^testing.T) {
-    texels:=make([]u8,16*16*4,context.temp_allocator)
-    for &v,i in texels {v=u8(i*7)}
-    image:=importer.Imported_Image{name="T",made=textures.rgba8(texels,16,16),srgb=true}
-    once:Built_Textures
-    built_init(&once,context.allocator)
-    defer built_destroy(&once)
-    first:=importer.Imported_Model{images=slice.clone([]importer.Imported_Image{image},context.temp_allocator)}
-    importer.model_cook(&first,{})
-    defer importer.model_cooked_destroy(&first)
-    if !testing.expect(t,first.images[0].cooked!=nil && first.images[0].cooked.error==.None) {return}
-    built_keep(&once,&first,{})
-    // Another cutoff is another texture.
-    cut:=image
-    cut.alpha_cutoff=0.5
-    second:=importer.Imported_Model{images=slice.clone([]importer.Imported_Image{image,cut},context.temp_allocator)}
-    defer importer.model_cooked_destroy(&second)
-    built_take(&once,&second,{})
-    taken:=second.images[0].cooked
-    if !testing.expect(t,taken!=nil && second.images[1].cooked==nil) {return}
-    importer.model_cook(&second,{})
-    testing.expect(t,second.images[0].cooked==taken,"the copy is taken as built")
-    a,b:=first.images[0].cooked.built,taken.built
-    testing.expect(t,len(a.mips)==len(b.mips) && a.format==b.format && a.width==b.width)
-    for level,i in a.mips {testing.expect(t,slice.equal(level,b.mips[i]))}
 }
 
 // The pixels of a texture, read with an allocator out of memory, are refused,

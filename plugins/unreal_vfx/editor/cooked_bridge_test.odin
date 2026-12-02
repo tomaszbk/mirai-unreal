@@ -397,10 +397,10 @@ cooked_niagara_bridge_maps_sprite_bounding_geometry_cutouts :: proc(t:^testing.T
 
 // The material of a layer gives it what Mirai draws for it: one that refracts
 // (a translucent one whose Refraction is connected, with a method other than
-// None) distorts, but a mesh, which keeps its blend and says so; the motion
-// vectors of a flipbook go with their strength (Mirai's default and a warning
-// without it) to sprites that blend their sub-images, and a lit material,
-// shaded per pixel too, lights its sprites.
+// None) distorts (sprites, ribbons, beams and meshes); the motion vectors of a
+// flipbook go with their strength (Mirai's default and a warning without it)
+// to sprites that blend their sub-images, and a lit material, shaded per pixel
+// too, lights its sprites.
 @(test)
 cooked_layers_take_distortion_motion_and_light_from_their_material :: proc(t:^testing.T) {
     Case :: struct {
@@ -423,7 +423,7 @@ cooked_layers_take_distortion_motion_and_light_from_their_material :: proc(t:^te
         {name="from its flag",material=`"BlendMode": "BLEND_Additive", "ShadingModel": "MSM_Unlit", "Refraction": {"Connected": false, "UsesDistortion": true, "Method": "ERefractionMode::RM_PixelNormalOffset"}`,kind="ribbon",blend=.Distort,scale=1},
         {name="method none",material=`"BlendMode": "BLEND_Translucent", "ShadingModel": "MSM_Unlit", "Refraction": {"Connected": true, "Method": "ERefractionMode::RM_None"}`,kind="sprite",blend=.Alpha,scale=1},
         {name="opaque",material=`"BlendMode": "BLEND_Opaque", "ShadingModel": "MSM_Unlit", `+REFRACTS,kind="sprite",blend=.Alpha,scale=1},
-        {name="mesh",material=`"BlendMode": "BLEND_Translucent", "ShadingModel": "MSM_Unlit", `+REFRACTS,kind="mesh",blend=.Alpha,scale=1,limited="Mirai's mesh particles do not"},
+        {name="mesh",material=`"BlendMode": "BLEND_Translucent", "ShadingModel": "MSM_Unlit", `+REFRACTS,kind="mesh",blend=.Distort,scale=1},
         {name="motion",material=`"BlendMode": "BLEND_Translucent", "ShadingModel": "MSM_Unlit", `+MOTION,kind="sprite",settings=FLIPBOOK,blend=.Alpha,motion="/Game/FX/T_MV.T_MV",scale=0.04},
         {name="motion unscaled",material=`"BlendMode": "BLEND_Translucent", "ShadingModel": "MSM_Unlit", "FlipbookMotion": {"Parameter": "MotionVectors", "Texture": "/Game/FX/T_MV.T_MV"}`,
             kind="sprite",settings=FLIPBOOK,blend=.Alpha,motion="/Game/FX/T_MV.T_MV",scale=1,warned="no parameter gives the strength of MotionVectors"},
