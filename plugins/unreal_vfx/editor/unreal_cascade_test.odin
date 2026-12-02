@@ -138,11 +138,8 @@ a_cascade_material_distorts_and_moves_its_frames :: proc(t:^testing.T) {
         for a in report.imports.assets {
             if a.id!=info.flipbook_motion {continue}
             found=true
-            s,opened:=store.open(fmt.tprintf("%s/project/.mirai/store",top),context.temp_allocator)
-            if !testing.expect_value(t,opened,store.Error.None) {break}
-            defer store.close(&s)
             tex:asset.Asset
-            if !testing.expect_value(t,asset.asset_open_object(&tex,&s,a.object),asset.Error.None) {break}
+            if !testing.expect_value(t,asset.asset_load(&tex,a.path),asset.Error.None) {break}
             defer asset.asset_close(&tex)
             view,view_error:=asset.texture_open(&tex,&types)
             if !testing.expect_value(t,view_error,asset.Error.None) {break}

@@ -68,7 +68,7 @@ reads_free :: proc(reads:[]material.Texture_Read,allocator:mem.Allocator) {
 }
 
 @(private)
-format_prepare :: proc(library:^store.Store,root:string,info:^core.World_Info,allocator:mem.Allocator) -> rawptr {
+format_prepare :: proc(cache:^store.Store,root:string,info:^core.World_Info,allocator:mem.Allocator) -> rawptr {
     options:=new(uasset.Options,allocator)
     options.reads=reads_gather(info,allocator)
     return options
@@ -84,7 +84,7 @@ format_release :: proc(data:rawptr,allocator:mem.Allocator) {
 
 // The translators and the reads the plugins of the library of info give.
 @(private)
-map_prepare :: proc(library:^store.Store,root:string,info:^core.World_Info,allocator:mem.Allocator) -> rawptr {
+map_prepare :: proc(cache:^store.Store,root:string,info:^core.World_Info,allocator:mem.Allocator) -> rawptr {
     found:[editor.PROVIDER_CAPACITY]unreal_scene.Translator_Provider
     translators:=make([dynamic]unreal_scene.Translator,allocator)
     if info!=nil {

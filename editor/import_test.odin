@@ -41,7 +41,7 @@ project_folder :: proc(name:string) -> (root,assets:string) {
     return
 }
 
-// The store imports keep their packages and builds in, in folder.
+// The store whose caches imports keep what they build, in folder.
 @(private="file")
 store_open :: proc(t:^testing.T,folder:string) -> (s:store.Store,ok:bool) {
     error:store.Error
@@ -74,8 +74,8 @@ formats_with_unreal :: proc() -> []importer.Format {
     return out[:]
 }
 
-// The assets of a package of root into the store s, its documents in the
-// assets, as the editor writes them before the prefab of their nodes
+// The assets of a package of root in its assets, the caches of what it
+// builds in s, as the editor writes them before the prefab of their nodes
 // (cook/prefab, which needs the types of a game).
 @(private="file")
 package_import :: proc(path,root:string,formats:[]importer.Format,s:^store.Store) -> (report:importer.Import_Report,error:importer.Error) {
@@ -127,7 +127,7 @@ an_unreal_skeletal_mesh_imports_as_its_skinned_mesh_skeleton_and_materials :: pr
         kinds[written.kind]+=1
         if written.kind==asset.KIND_MESH || written.kind==asset.KIND_SKELETON {
             a:asset.Asset
-            testing.expectf(t,importer.written_open(&s,written,&a,context.temp_allocator)==.None,"%s reads back",written.name)
+            testing.expectf(t,asset.asset_load(&a,written.path,context.temp_allocator)==.None,"%s reads back",written.name)
             asset.asset_close(&a)
         }
     }
@@ -150,7 +150,7 @@ damaged_unreal_packages_are_imported_or_refused :: proc(t:^testing.T) {
     path:=fmt.tprintf("%s/subject.uasset",folder)
     attempt :: proc(path:string,data:[]u8,formats:[]importer.Format,imported,refused:^int) {
         if os.write_entire_file(path,data)!=nil {return}
-        model,error:=importer.import_model(path,formats,{ignore_stored=true})
+        model,error:=importer.import_model(path,formats)
         if error.code==.None {
             importer.model_destroy(&model)
             imported^+=1
@@ -201,15 +201,27 @@ unreal_level_folders :: proc(name:string,inside:=true) -> (top,mirai,level:strin
 }
 
 // The importer of maps claims a map and nothing else, and imports it where
-// it is: a scene in the documents of its project with the assets it names,
-// the packages it reads being the inputs of its package. Importing it again
-// writes the same scene with the same ids, and the build is named by the key
-// of its package.
+// it is: a scene in the assets of its project with the assets it names, and
+// its Surface program with Unreal's noise, which it includes, in the shaders
+// of the project. Importing it again writes the same scene with the same ids.
+// Without this plugin, the project has every asset and program they name.
 @(test)
 an_unreal_map_imports_as_a_scene_of_its_project :: proc(t:^testing.T) {
     top,mirai,level:=unreal_level_folders("level",inside=false)
     defer os.remove_all(top)
     moving_quad(top)
+    // The plugin as the project has it: a folder for each part it declares.
+    plugin:=fmt.tprintf("%s/plugins/unreal",mirai)
+    for part in ([]string{"editor","shaders"}) {os.make_directory_all(fmt.tprintf("%s/%s",plugin,part))}
+    for name in ([]string{"plugin.mirai","shaders/unreal_noise.slang"}) {
+        data,read_error:=os.read_entire_file(fmt.tprintf("%s/../%s",#directory,name),context.temp_allocator)
+        if !testing.expectf(t,read_error==nil,"the plugin's %s reads",name) {return}
+        _=os.write_entire_file(fmt.tprintf("%s/%s",plugin,name),data)
+    }
+    manifest_path:=project.path(mirai,project.PROJECT_FILE,allocator=context.temp_allocator)
+    m,_:=project.manifest_read(manifest_path)
+    base.text_set(m.plugins[0][:],"unreal")
+    if !testing.expect_value(t,project.manifest_write(manifest_path,&m).code,project.Error_Code.None) {return}
     s,opened:=store_open(t,top)
     if !opened {return}
     defer store.close(&s)
@@ -234,29 +246,27 @@ an_unreal_map_imports_as_a_scene_of_its_project :: proc(t:^testing.T) {
         testing.expect(t,found!={},"the report lists the scene")
         testing.expect(t,len(report.assets)>1,"and the assets it names")
         if pass==0 {scene_id=found} else {testing.expect_value(t,found,scene_id)}
-        p,package_error:=asset.package_get(&s,report.manifest,context.temp_allocator)
-        if !testing.expect_value(t,package_error,asset.Error.None) {return}
-        testing.expect_value(t,p.origin.importer,unreal_scene.LEVEL_IMPORTER)
-        testing.expect_value(t,p.catalog_path,"Unreal/Maps")
-        testing.expect(t,slice.contains(p.inputs[:],"../Meshes/SM_Fixture.uasset"),"the packages it reads are inputs of its package")
-        digits:[64]u8
-        named,_:=store.ref_get(&s,asset.REF_IMPORTS_FAST if !report.final else asset.REF_IMPORTS,store.hex(report.key,&digits))
-        testing.expect_value(t,named,report.build)
-        build,build_error:=asset.build_get(&s,report.build,context.temp_allocator)
-        if !testing.expect_value(t,build_error,asset.Error.None) {return}
-        if testing.expect_value(t,len(build.programs),1) {
-            program:=asset.generated_program_id(build.programs[0],context.temp_allocator)
-            testing.expect(t,slice.contains(report.programs[:],program))
-            testing.expect(t,asset.object_whole(&s,build.programs[0]))
+        if testing.expect_value(t,len(report.programs),1) {
+            text,_:=os.read_entire_file(fmt.tprintf("%s/shaders/%s.slang",mirai,report.programs[0]),context.temp_allocator)
+            testing.expect(t,strings.contains(string(text),"#include \"unreal_noise.slang\""),"the program is a file of the project that includes Unreal's noise")
         }
     }
-    testing.expect(t,!os.exists(fmt.tprintf("%s/shaders",mirai)))
+    testing.expect(t,os.exists(fmt.tprintf("%s/shaders/unreal_noise.slang",mirai)),"Unreal's noise is a file of the project")
     testing.expect(t,!os.exists(fmt.tprintf("%s/assets/Maps",mirai)) && !os.exists(fmt.tprintf("%s/assets/levels/Maps",mirai)),"the map is not copied into the project")
+    os.remove_all(plugin)
+    r:asset.Registry
+    if !testing.expect(t,asset.registry_init(&r,fmt.tprintf("%s/assets",mirai),"",context.allocator)) {return}
+    defer asset.registry_destroy(&r)
+    testing.expect_value(t,asset.registry_scan(&r),asset.Error.None)
+    missing:=make([dynamic]asset.Registry_Missing,context.temp_allocator)
+    asset.registry_missing(&r,&missing)
+    testing.expectf(t,len(missing)==0,"every id an asset names is a file of the project: %v",missing[:])
 }
 
 // A real map: MIRAI_UNREAL_MAP into the project at MIRAI_UNREAL_PROJECT, with
-// what it reports on the log, its package in the store at MIRAI_UNREAL_STORE
-// (a temp folder without it). Without the first two it does not run.
+// what it reports on the log, the caches of what it builds in the store at
+// MIRAI_UNREAL_STORE (a temp folder without it). Without the first two it
+// does not run.
 @(test)
 an_unreal_map_of_the_environment_imports :: proc(t:^testing.T) {
     level,has_level:=os.lookup_env("MIRAI_UNREAL_MAP",context.temp_allocator)
@@ -275,8 +285,8 @@ an_unreal_map_of_the_environment_imports :: proc(t:^testing.T) {
     for warning in report.imports.warnings {fmt.printfln("warning: %s",warning)}
 }
 
-// A quad of an Unreal StaticMesh whose material moves its texture: a Surface
-// program.
+// A quad of an Unreal StaticMesh whose material moves its texture and is
+// rough by Unreal's noise: a Surface program that includes it.
 @(private="file")
 moving_quad :: proc(top:string) -> string {
     unreal:=fmt.tprintf("%s/Unreal",top)
@@ -290,12 +300,16 @@ moving_quad :: proc(top:string) -> string {
     pan:=fx.writer(&p)
     fx.float_put(&pan,"SpeedX",0.1)
     panner:=fx.export(&p,fx.class(&p,"/Script/Engine","MaterialExpressionPanner"),flow,"Pan",fx.finish(&pan))
+    noise:=fx.writer(&p)
+    fx.int_put(&noise,"Levels",2)
+    noisy:=fx.export(&p,fx.class(&p,"/Script/Engine","MaterialExpressionNoise"),flow,"Noise",fx.finish(&noise))
     sample:=fx.writer(&p)
     fx.object_put(&sample,"Texture",fx.external(&p,"/Game/T/T_Albedo","/Script/Engine","Texture2D","T_Albedo"))
     fx.input_put(&sample,"Coordinates","ExpressionInput",{expression=panner})
     moving:=fx.export(&p,fx.class(&p,"/Script/Engine","MaterialExpressionTextureSample"),flow,"Albedo",fx.finish(&sample))
     m:=fx.writer(&p)
     fx.input_put(&m,"BaseColor","ColorMaterialInput",{expression=moving,mask={true,true,true,false}})
+    fx.input_put(&m,"Roughness","ScalarMaterialInput",{expression=noisy})
     p.exports[flow-1].data=fx.finish(&m)
     _=os.write_entire_file(fmt.tprintf("%s/Content/M/M_Flow.uasset",unreal),fx.package_bytes(&p,"/Game/M/M_Flow"))
     up:=[3]f32{0,0,1}
@@ -361,7 +375,7 @@ an_import_that_writes_programs_publishes_the_programs_of_the_project :: proc(t:^
     testing.expect(t,!editor.import_file(&s,source) && strings.contains(string(importer.message[:importer.message_length]),"is being imported"))
     import_wait(&s)
     testing.expect(t,importer.status.ok && !importer.status.importing && len(importer.written)>0,"the status says it ended and what it wrote")
-    testing.expect(t,os.exists(fmt.tprintf("%s/shaders",root)),"the program is written into the shaders of the project")
+    testing.expect(t,os.exists(fmt.tprintf("%s/shaders/unreal_noise.slang",root)),"the program is written into the shaders of the project with Unreal's noise")
     testing.expect(t,os.exists(fmt.tprintf("%s/Unreal/Content/Meshes/Fixture",assets_root)),"into the folder its format says, beside its source")
     testing.expect_value(t,build.programs.serial,u64(1))
     // Importing it again writes no program: the one there says the same.
@@ -370,8 +384,7 @@ an_import_that_writes_programs_publishes_the_programs_of_the_project :: proc(t:^
     testing.expect_value(t,build.programs.serial,u64(1))
     delete(build.programs.message)
     // A map from outside, whose bytes the format of packages reads too, is a
-    // map: it is ingested where it is, nothing of it is copied, and the
-    // project pins its package, whose inputs are the packages it reads.
+    // map: it is imported where it is and nothing of it is copied.
     map_top,_,level:=unreal_level_folders("editor-map",inside=false)
     defer os.remove_all(map_top)
     if !testing.expectf(t,editor.import_file(&s,level,folder="hotel"),"%s",string(importer.message[:importer.message_length])) {return}
@@ -379,12 +392,4 @@ an_import_that_writes_programs_publishes_the_programs_of_the_project :: proc(t:^
     testing.expect(t,importer.status.ok,base.text_get(importer.status.message[:]))
     testing.expect(t,os.exists(fmt.tprintf("%s/hotel/Room/Room.scene",assets_root)),"its scene is a document of the project")
     testing.expect(t,!os.exists(fmt.tprintf("%s/hotel/Maps",assets_root)) && !os.exists(fmt.tprintf("%s/hotel/Meshes",assets_root)),"no source is copied into the assets")
-    list,_,_:=asset.packages_load(root,context.temp_allocator)
-    pinned:=false
-    for &entry in list.packages {
-        p,error:=asset.package_load(&kept,root,&entry,context.temp_allocator)
-        if error!=.None || p.origin.importer!=unreal_scene.LEVEL_IMPORTER {continue}
-        pinned=slice.contains(p.inputs[:],"../Meshes/SM_Fixture.uasset")
-    }
-    testing.expect(t,pinned,"the project pins the package of the map, whose inputs are the packages it reads")
 }

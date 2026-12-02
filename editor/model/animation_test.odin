@@ -57,7 +57,7 @@ an_animation_of_every_layout_is_a_clip_of_the_bone_paths_of_its_skeleton_in_the_
         f:=fixture.animation_figure(layout)
         folder,path:=animation_project(fmt.tprintf("anim-%v",layout),fixture.animation_package(f))
         defer os.remove_all(folder)
-        model,error:=importer.import_model(path,FORMATS[:],{ignore_stored=true})
+        model,error:=importer.import_model(path,FORMATS[:])
         if !testing.expectf(t,error.code==.None,"%v: %s",layout,error.message) {continue}
         defer importer.model_destroy(&model)
         testing.expect_value(t,len(model.meshes),0)
@@ -128,7 +128,7 @@ the_rate_scale_of_an_animation_is_baked_into_its_times_and_slopes :: proc(t:^tes
     f.rate_scale=2
     folder,path:=animation_project("anim-rate",fixture.animation_package(f))
     defer os.remove_all(folder)
-    model,error:=importer.import_model(path,FORMATS[:],{ignore_stored=true})
+    model,error:=importer.import_model(path,FORMATS[:])
     if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
     defer importer.model_destroy(&model)
     clip:=model.animations[0]
@@ -146,13 +146,13 @@ additive_animations_and_animations_without_their_skeleton_are_refused_with_the_r
     f.additive="AAT_LocalSpaceBase"
     folder,path:=animation_project("anim-additive",fixture.animation_package(f))
     defer os.remove_all(folder)
-    _,error:=importer.import_model(path,FORMATS[:],{ignore_stored=true})
+    _,error:=importer.import_model(path,FORMATS[:])
     testing.expect_value(t,error.code,importer.Error_Code.Unsupported)
     testing.expectf(t,strings.contains(error.message,"additive") && strings.contains(error.message,"No additive"),"%s",error.message)
 
     alone,alone_path:=animation_project("anim-alone",fixture.animation_package(fixture.animation_figure(.UE4)),false)
     defer os.remove_all(alone)
-    _,missing:=importer.import_model(alone_path,FORMATS[:],{ignore_stored=true})
+    _,missing:=importer.import_model(alone_path,FORMATS[:])
     testing.expect_value(t,missing.code,importer.Error_Code.Not_Found)
     testing.expectf(t,strings.contains(missing.message,"SK_Fixture_Skeleton"),"%s",missing.message)
 }
@@ -166,7 +166,7 @@ a_skeletal_mesh_imports_its_morph_targets_and_the_sockets_of_its_mesh_and_skelet
         defer os.remove_all(folder)
         os.make_directory_all(fmt.tprintf("%s/Content/Characters",folder))
         _=os.write_entire_file(fmt.tprintf("%s/Content/Characters/SK_Fixture_Skeleton.uasset",folder),fixture.skeleton_package(layout,"/Game/Characters/SK_Fixture_Skeleton",figure.bones,sockets=fixture.skeletal_figure_sockets()))
-        model,error:=importer.import_model(path,FORMATS[:],{ignore_stored=true})
+        model,error:=importer.import_model(path,FORMATS[:])
         if !testing.expectf(t,error.code==.None,"%v: %s",layout,error.message) {continue}
         defer importer.model_destroy(&model)
         mesh:=&model.meshes[0]

@@ -461,7 +461,7 @@ mesh_import :: proc(c:^Context,path:string) -> (m:Mesh_Import,ok:bool) {
     slots:[]importer.Imported_Slot
     if row>=0 {slots=slice.clone(model.meshes[row].slots,context.temp_allocator)}
     report:importer.Import_Report
-    if error.code==.None && c.reads.cook {material_write.built_cook(&c.built,&model,c.options)}
+    if error.code==.None {material_write.built_cook(&c.built,&model,c.options)}
     if error.code==.None {
         import_zone:=importer.zone_begin(c.options,"level.mesh_import")
         report,error=model_parts_write(c,&model,file)
@@ -620,7 +620,7 @@ materials_write :: proc(c:^Context,file:string,translated:[]material.Translated_
     textures,_:=decoder(c)
     report,error:=material_write.materials_write(
         c.lib,translated,&c.outputs,package_prefix(c,file),c.options,context.temp_allocator,
-        &c.images,&c.library_lock,textures,&c.built if c.reads.cook else nil,
+        &c.images,&c.library_lock,textures,&c.built,
     )
     base.profile_end(write_zone)
     defer images_trim(c)
@@ -657,17 +657,12 @@ package_prefix :: proc(c:^Context,file:string) -> string {
 // the meshes itself: the package gives no prefab. The report gives their ids
 // by row, in the temp allocator, not those of the images.
 model_parts_write :: proc(c:^Context,model:^importer.Imported_Model,file:string) -> (report:importer.Import_Report,error:importer.Error) {
-    // The readers name the code by its hash. Now give it its store address.
+    // The readers keep the programs of their materials for the level to write.
     for &m in model.materials {
-        hash,generated:=asset.generated_program_address(base.text_get(m.info.program[:]))
-        if !generated {continue}
         sync.mutex_lock(&c.library_lock)
-        source:=c.format_options.program_sources^[hash]
+        source:=c.format_options.program_sources^[base.text_get(m.info.program[:])]
         sync.mutex_unlock(&c.library_lock)
-        if source=="" {
-            return {},importer.error_make(.Malformed,"%s: no generated Surface source for %s",
-                file,m.name)
-        }
+        if source=="" {continue}
         if error:=material_write.program_store(&c.outputs,source,&m.info);error.code!=.None {
             return {},error
         }

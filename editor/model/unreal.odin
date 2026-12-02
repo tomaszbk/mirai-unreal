@@ -54,7 +54,7 @@ Options :: struct {
     // each import, with the mounts of the package.
     library:^material.Library,
     images:^material_write.Builder, // over library
-    program_sources:^map[store.Hash]string, // source by hash, collected under lock
+    program_sources:^map[string]string, // the programs of the materials by name, kept under lock for the level that writes them
     // Held while library and images are used, when imports that share them
     // read in parallel; nil when nothing else uses them at once.
     lock:^sync.Mutex,
@@ -102,7 +102,7 @@ Context :: struct {
     library:^material.Library,          // the packages the translations read
     images:^material_write.Builder,     // the images of the materials, shared by them
     lock:^sync.Mutex,                   // of shared material data
-    program_sources:^map[store.Hash]string, // written to the build by the level
+    program_sources:^map[string]string, // of the options
     decoder:^kraken.Decoder,            // of this read, made when first needed (decoder_need)
     decoder_made:^bool,
     reads:[]material.Texture_Read,      // of the options
@@ -476,35 +476,10 @@ slot_material :: proc(c:^Context,slot:umesh.Material_Slot) -> Slot_Material {
         made.row=grid_add(c,slot.path)
         return made
     }
-    if !material.translated_is_standard(&t) {
-        if sources:=c.program_sources;sources!=nil {
-            source:=t.program.source
-            hash:=store.address_of_bytes(transmute([]u8)source)
-            if hash not_in sources^ && !program_source_add(sources,hash,source) {
-                importer.fail(r,.Write,"%s: could not keep the source of %s",
-                    r.file_name,t.program.name)
-                return {row=-1}
-            }
-            name:=asset.generated_program_id(hash,context.temp_allocator)
-            base.text_set(t.info.program[:],name)
-        } else {
-            shaders:string
-            if r.options.root!="" {
-                shaders,_=filepath.join({r.options.root,"shaders"},context.temp_allocator)
-            }
-            written:=false
-            if shaders!="" {
-                program,program_error:=material_write.program_write(&t,shaders)
-                written=program_error.code==.None
-                if program!="" {append(&r.programs,importer.own(r,program))}
-            }
-            if !written {
-                importer.warn(r,"%s: material %s needs a project to write Surface program %s; it keeps its standard values",
-                    r.file_name,t.name,t.program.name)
-                t.program={}
-                t.info.program={}
-            }
-        }
+    if !material.translated_is_standard(&t) && !program_keep(c,t.program.name,t.program.source) {
+        importer.warn(r,"%s: material %s needs a project to write Surface program %s; it keeps its standard values",r.file_name,t.name,t.program.name)
+        t.program={}
+        t.info.program={}
     }
     images_zone:=importer.zone_begin(r.options,"material.images")
     made.row=material_write.reader_material(r,c.images,&t,len(r.materials),texture_decoder(c))
@@ -516,14 +491,22 @@ slot_material :: proc(c:^Context,slot:umesh.Material_Slot) -> Slot_Material {
     return made
 }
 
-@(private="file")
-program_source_add :: proc(sources:^map[store.Hash]string,hash:store.Hash,source:string) -> bool {
-    text:=strings.clone(source,sources.allocator)
-    if text!="" {
-        if _,error:=map_insert(sources,hash,text);error==nil {return true}
+// Keeps the program name a material of the read draws with, of source: for
+// the level that reads the package, which writes it with its outputs, else
+// in the shaders of the project. False when it has nowhere to go.
+@(private)
+program_keep :: proc(c:^Context,name,source:string) -> bool {
+    if sources:=c.program_sources;sources!=nil {
+        if name in sources^ {return true}
+        key,text:=strings.clone(name,sources.allocator),strings.clone(source,sources.allocator)
+        if _,error:=map_insert(sources,key,text);error==nil && key!="" && text!="" {return true}
+        delete(key,sources.allocator);delete(text,sources.allocator)
+        return false
     }
-    delete(text,sources.allocator)
-    return false
+    path,error:=material_write.program_write(source,c.r.options.root)
+    if error.code!=.None {return false}
+    append(&c.r.programs,importer.own(c.r,path))
+    return true
 }
 
 @(private="file")
@@ -604,5 +587,9 @@ mounts_find :: proc(path:string,options:Options,p:^upackage.Package=nil,allocato
 @(private="file")
 grid_add :: proc(c:^Context,path:string) -> int {
     t:=engine_grid(path)
+    if !program_keep(c,t.program.name,t.program.source) {
+        importer.warn(c.r,"%s: the grid that stands for %s needs a project to write its program in; it keeps the defaults",c.r.file_name,path)
+        t.program,t.info.program={},{}
+    }
     return material_write.reader_material(c.r,c.images,&t,len(c.r.materials),texture_decoder(c))
 }

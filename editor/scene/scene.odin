@@ -46,7 +46,7 @@ import "mirai:store"
 // component) in the map, which Unreal keeps while labels change.
 
 LEVEL_VERSION :: 7 // of what the same map gives
-LEVEL_IMPORTER :: "Unreal maps" // what imports a map, as its package records it and the editor names it
+LEVEL_IMPORTER :: "Unreal maps" // what imports a map, as its assets record it and the editor names it
 
 TRANSLATOR_CLASSES :: 4
 PROVIDER_TRANSLATORS :: 4
@@ -302,32 +302,6 @@ level_import :: proc(path:string,options:importer.Import_Options,translators:[]T
     return
 }
 
-@(private)
-catalog_folder :: proc(d:^level.Document) -> string {
-    if len(d.levels)==0 {return ""}
-    name:=d.library.packages[int(d.levels[0].ref.pkg)].name
-    parent_end:=strings.last_index_byte(name,'/')
-    if parent_end<=0 {return ""}
-    best:^unreal.Source_Mount
-    mount_end:=0
-    for &mount in d.library.mounts {
-        prefix:=mount.package_prefix
-        if len(prefix)<=parent_end && len(prefix)>mount_end &&
-            name[len(prefix)]=='/' && strings.has_prefix(name,prefix) {
-            mount_end=len(prefix)
-            best=&mount
-        }
-    }
-    if best==nil {return ""}
-    rel:=name[mount_end+1:parent_end] if parent_end>mount_end else ""
-    dir:=best.directory
-    root_label:=filepath.base(dir)
-    if strings.equal_fold(root_label,"Content") {
-        if parent:=filepath.base(filepath.dir(dir));parent!="" && parent!="." {root_label=parent}
-    }
-    return importer.catalog_peel(dir,root_label,rel,context.temp_allocator)
-}
-
 // The scene of a level read already, as level_import writes it: source is
 // the map it names, of size and hash, whose packages d reads through the
 // mounts of its library; inputs, the files of those packages.
@@ -378,9 +352,9 @@ document_import :: proc(d:^level.Document,source:string,size,hash:u64,options:im
     material_write.built_init(&c.built,options.worker.system.allocator if options.worker.system!=nil else runtime.heap_allocator(),BUILT_BUDGET)
     defer material_write.built_destroy(&c.built)
     defer if c.decoder_ready {kraken.decoder_destroy(&c.decoder)}
-    programs:=make(map[store.Hash]string,runtime.heap_allocator())
+    programs:=make(map[string]string,runtime.heap_allocator())
     defer {
-        for _,source in programs {delete(source,programs.allocator)}
+        for name,source in programs {delete(name,programs.allocator);delete(source,programs.allocator)}
         delete(programs)
     }
     c.format_options={
@@ -399,23 +373,11 @@ document_import :: proc(d:^level.Document,source:string,size,hash:u64,options:im
     c.post=post_defaults_read(mounts)
 
     outputs_zone:=importer.zone_begin(options,"level.outputs")
-    if begin_error:=importer.outputs_begin(&c.outputs,source,asset.safe_name(stem),size,hash,importer.import_version(LEVEL_VERSION),c.options,LEVEL_IMPORTER,allocator);begin_error.code!=.None {
+    if begin_error:=importer.outputs_begin(&c.outputs,source,asset.safe_name(stem),size,hash,importer.import_version(LEVEL_VERSION),c.options,allocator);begin_error.code!=.None {
         return {},fail(caller,begin_error.code,"%s",begin_error.message)
     }
-    if catalog:=catalog_folder(d);catalog!="" {
-        if catalog_error:=importer.output_catalog_path(&c.outputs,catalog);catalog_error.code!=.None {
-            message:=fail(caller,catalog_error.code,"%s",catalog_error.message)
-            importer.outputs_end(&c.outputs,true)
-            return {},message
-        }
-    }
     for file in inputs {importer.output_input(&c.outputs,file)}
-    scene_id,scene_path,root_error:=importer.output_root(&c.outputs,asset.KIND_SCENE,stem,".scene")
-    if root_error.code!=.None {
-        message:=fail(caller,root_error.code,"%s",root_error.message)
-        importer.outputs_end(&c.outputs,true)
-        return {},message
-    }
+    scene_id,scene_path:=importer.output_root(&c.outputs,asset.KIND_SCENE,stem,".scene")
     base.profile_end(outputs_zone)
     c.writers=virtual_texture_writers(&c)
     c.format_options.writers=c.writers

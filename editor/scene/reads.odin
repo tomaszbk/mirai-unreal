@@ -68,7 +68,6 @@ Read :: struct {
     running:bool,              // atomic: started and not done
     formats:[]importer.Format,
     options:importer.Import_Options,
-    cook:bool, // its meshes and textures are built ahead (Reads.cook)
     done:sync.Sema,
     model:importer.Imported_Model,
     error:importer.Error, // its message in the memory of the job system
@@ -82,7 +81,6 @@ Reads :: struct {
     passed:int,           // those of order before it were passed by the translation (reads_pass)
     started:int,          // started and neither taken nor passed: those that hold a worker
     materials:map[string]bool, // object paths read ahead
-    cook:bool,                 // the outputs of the import are not current: what is read is built ahead
 }
 
 // The packages of the meshes the components of the level show, in the order
@@ -98,7 +96,6 @@ reads_begin :: proc(c:^Context,natives:[]level.Class,owners:[]int,sections:[][dy
     r.materials.allocator=context.temp_allocator
     if c.options.worker.system==nil {return}
     d:=c.d
-    r.cook=!importer.outputs_current(&c.outputs)
     add :: proc(c:^Context,path:string) {
         if path=="" {return}
         package_name,_:=object_split(path)
@@ -107,7 +104,7 @@ reads_begin :: proc(c:^Context,natives:[]level.Class,owners:[]int,sections:[][dy
         info,error:=os.stat(file,context.temp_allocator)
         if error!=nil {return}
         read:=new(Read,context.temp_allocator)
-        read^={file=strings.clone(file,context.temp_allocator),c=c,index=len(c.reads.order),cost=int(info.size)*READ_COST,formats=c.formats[:],options=c.options,cook=c.reads.cook}
+        read^={file=strings.clone(file,context.temp_allocator),c=c,index=len(c.reads.order),cost=int(info.size)*READ_COST,formats=c.formats[:],options=c.options}
         c.reads.by_file[read.file]=read
         append(&c.reads.order,read)
     }
@@ -120,7 +117,7 @@ reads_begin :: proc(c:^Context,natives:[]level.Class,owners:[]int,sections:[][dy
             c.reads.materials[strings.clone(path,context.temp_allocator)]=true
             if read==nil {
                 read=new(Read,context.temp_allocator)
-                read^={c=c,index=len(c.reads.order),options=c.options,cook=c.reads.cook}
+                read^={c=c,index=len(c.reads.order),options=c.options}
                 read.materials.allocator=context.temp_allocator
                 append(&c.reads.order,read)
             }
@@ -207,7 +204,7 @@ read_run :: proc(read:^Read,worker:int) {
         read.error={error.code,strings.clone(error.message,allocator)}
         return
     }
-    if read.cook {material_write.built_cook(&read.c.built,&model,options)}
+    material_write.built_cook(&read.c.built,&model,options)
     read.model=model
 }
 
@@ -241,7 +238,7 @@ materials_run :: proc(read:^Read,worker:int) {
             if t,error:=material.translate(c.lib,object,{reads=c.format_options.reads,writers=c.writers},context.temp_allocator);error.code==.None {
                 material_write.builder_room(&c.images)
                 m:=material_write.material_build(&c.images,&t,&decoder)
-                if read.cook {material_write.material_cook(&c.images,&m,&c.built,options)}
+                material_write.material_cook(&c.images,&m,&c.built,options)
                 material.translated_destroy(&t)
             }
         }

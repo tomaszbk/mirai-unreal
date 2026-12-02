@@ -30,7 +30,7 @@ a_skeletal_mesh_is_a_skinned_mesh_of_its_reference_skeleton_in_the_engine_space 
     for layout in fixture.Skeletal_Layout {
         folder,path:=project_with(fmt.tprintf("skeletal-%v",layout),fixture.skeletal_mesh_package(fixture.skeletal_figure(layout)))
         defer os.remove_all(folder)
-        model,error:=importer.import_model(path,FORMATS[:],{ignore_stored=true})
+        model,error:=importer.import_model(path,FORMATS[:])
         if !testing.expectf(t,error.code==.None,"%v: %s",layout,error.message) {continue}
         defer importer.model_destroy(&model)
         if !testing.expect_value(t,len(model.skeletons),1) || !testing.expect_value(t,len(model.meshes),1) {continue}
@@ -104,7 +104,7 @@ a_package_of_a_skeleton_alone_is_that_skeleton :: proc(t:^testing.T) {
     figure:=fixture.skeletal_figure(.UE5)
     folder,path:=project_with("skeleton",fixture.skeleton_package(.UE5,"/Game/Characters/SK_Fixture_Skeleton",figure.bones))
     defer os.remove_all(folder)
-    model,error:=importer.import_model(path,FORMATS[:],{ignore_stored=true})
+    model,error:=importer.import_model(path,FORMATS[:])
     if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
     defer importer.model_destroy(&model)
     testing.expect_value(t,len(model.meshes),0)

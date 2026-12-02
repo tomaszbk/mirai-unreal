@@ -23,8 +23,8 @@ store_close :: proc(s:^store.Store) {
     free(s)
 }
 
-// options of an import into the project at root as the library gives them:
-// its package in s and its documents in the assets of root.
+// options of an import into the project at root: its assets in the assets
+// of root, the caches of what it builds in s.
 into :: proc(root:string,s:^store.Store,options:=importer.Import_Options{}) -> importer.Import_Options {
     options:=options
     options.root,options.store,options.documents=root,s,fmt.tprintf("%s/assets",root)

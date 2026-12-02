@@ -66,7 +66,7 @@ built_cook :: proc(t:^Built_Textures,model:^importer.Imported_Model,options:impo
 // holds for it, which importer.model_cook then takes as built.
 @(private)
 built_take :: proc(t:^Built_Textures,model:^importer.Imported_Model,options:importer.Import_Options) {
-    settings:=importer.model_settings(model,options)
+    settings:=options.settings
     holder:=mem.dynamic_arena_allocator(model.arena) if model.arena!=nil else context.temp_allocator
     sync.mutex_lock(&t.lock)
     defer sync.mutex_unlock(&t.lock)
@@ -88,13 +88,12 @@ built_take :: proc(t:^Built_Textures,model:^importer.Imported_Model,options:impo
 // table does not hold.
 @(private)
 built_keep :: proc(t:^Built_Textures,model:^importer.Imported_Model,options:importer.Import_Options) {
-    settings:=importer.model_settings(model,options)
+    settings:=options.settings
     for image in model.images {
         if image.cooked==nil || image.cooked.error!=.None {continue}
         if image.path!="" {continue}
         key:=Built_Key{image.cooked.size,image.cooked.hash,textures.settings_hash(importer.image_build_options(image,settings))}
-        // Built Fast, it holds what the final texture is built with.
-        if image.cooked.settings!=key.settings && image.cooked.final.settings!=key.settings {continue}
+        if image.cooked.settings!=key.settings {continue}
         bytes:=0
         for level in image.cooked.built.mips {bytes+=len(level)}
         if t.budget>0 && bytes>t.budget {continue}
@@ -137,7 +136,7 @@ built_key :: proc(image:importer.Imported_Image,settings:importer.Import_Setting
 // A copy of from in to, in an arena of its own over parent.
 @(private)
 cooked_copy :: proc(from,to:^importer.Cooked_Texture,parent:mem.Allocator) -> bool {
-    to^={settings=from.settings,final=from.final,size=from.size,hash=from.hash,built=from.built,error=from.error}
+    to^={settings=from.settings,size=from.size,hash=from.hash,built=from.built,error=from.error}
     mem.dynamic_arena_init(&to.arena,parent,parent,block_size=1<<20,out_band_size=1<<20)
     allocator:=mem.dynamic_arena_allocator(&to.arena)
     to.built.allocator=allocator

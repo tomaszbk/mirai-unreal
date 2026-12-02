@@ -433,10 +433,6 @@ dome_program_set :: proc(c:^Context) {
 // the project; zero, with a warning, when it cannot be written.
 @(private)
 dome_program_write :: proc(c:^Context,dome:^Sky_Dome) -> (id:base.Asset_Id) {
-    if c.options.root=="" {
-        warn(c,"%s: its Sky program needs a project to be written in",dome.name)
-        return
-    }
     library_lock(c)
     object,found:=material.object_find(c.lib,dome.material)
     geometry,world,why:=dome_mesh(c,dome.component)
@@ -471,15 +467,6 @@ dome_program_write :: proc(c:^Context,dome:^Sky_Dome) -> (id:base.Asset_Id) {
         path=dome.material,material=material.object_name(object),info=asset.MATERIAL_DEFAULTS,graph=s.g,program=program,
     }
     for &image in t.images {image=material.MAP_NONE}
-    shaders,_:=filepath.join({c.options.root,"shaders"},context.temp_allocator)
-    if _,write_error:=material_write.program_write(&t,shaders);write_error.code!=.None {
-        warn(c,"%s: its Sky program could not be written: %s",dome.name,write_error.message)
-        return
-    }
-    // The store of the build keeps generated Surface and Vfx programs only:
-    // the material names the program of the project by its name.
-    asset.text_set(t.info.program[:],program.name)
-    t.program.name,t.program.source="",""
     ids,ok:=materials_write(c,c.source,{t})
     if !ok {return}
     return ids[0]

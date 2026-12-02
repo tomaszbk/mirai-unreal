@@ -712,9 +712,8 @@ entity, the imported meshes and the time.
   `.umap`, named by the objects that contain it and goes to the root of the import, together with
   the level's others in a single import at the end, after the translators: it reads by UV the
   textures they added (`texture_read_add`, the render target a Niagara component gives its system).
-  Surface source generated while importing a level is an object of the map's build. Its
-  materials name it by address so a peer with the build can compile it for its renderer.
-  The package's catalog folder follows the level's path under its Unreal content mount.
+  Surface source generated while importing a level is a program of the project's `shaders/`,
+  which its materials name.
   Writes of one package in an import number their materials after the previous ones
   (`material_index`): the importer pairs by index a material it does not recognize by name.
   Instanced components (`InstancedStaticMeshComponent`, the hierarchical one and the foliage one,
@@ -798,7 +797,7 @@ entity, the imported meshes and the time.
   set the mesh lays so, else a warning; white vertex colors, time 0, `ctx.sun_direction`), its
   textures sampled by the derivatives of that uv to the next texel drawn (or the finest level), its
   lower half toward the sky light's lower hemisphere. It is a `.slang` of the project's `shaders/`
-  (the build's store keeps generated Surface and Vfx programs only) that the `Sky`'s `material`, a
+  that the `Sky`'s `material`, a
   `.mat` with its textures, names; the camera sees it and it lights at the sky light's `Intensity`
   times its color. Mirai's `Sky` lights by the program it draws, so without a sky light, or with
   one that lights by its cube, the dome is a warning. What reads the view's image, a terrain, a
@@ -863,7 +862,7 @@ the instanced components, if a translator takes them. After a component's mesh g
 other packages that it overrides: a job translates them, builds their images in the level's
 `Builder`, where the translation finds them, and their textures. The translation gives each one
 its ids when it reaches it, one after another, and goes on while a job builds its textures and
-meshes and puts them in the store (`importer.output_model_ahead`); the outputs are taken and
+meshes (`importer.output_model_ahead`); the outputs are taken and
 recorded in the same order by a later call: what is written is the same as without read-ahead.
 
 - **Each texture is built once per import.** The same image with the same build options is in

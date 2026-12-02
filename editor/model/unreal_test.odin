@@ -57,7 +57,7 @@ a_static_mesh_is_a_mesh_in_meters_and_the_engine_axes_with_a_slot_per_material :
     for layout in fixture.Mesh_Layout {
         folder,path:=project_with(fmt.tprintf("quad-%v",layout),fixture.static_mesh_package(quad(layout)))
         defer os.remove_all(folder)
-        model,error:=importer.import_model(path,FORMATS[:],{ignore_stored=true})
+        model,error:=importer.import_model(path,FORMATS[:])
         if !testing.expectf(t,error.code==.None,"%v: %s",layout,error.message) {continue}
         defer importer.model_destroy(&model)
         testing.expect_value(t,model.format,"Unreal")
@@ -132,7 +132,7 @@ a_package_without_meshes_or_skeletons_is_refused_by_name :: proc(t:^testing.T) {
     fixture.export_add(&w,{class=fixture.engine_class(&w,"Texture2D"),name="T_Empty",data=data.data[:]})
     folder,path:=project_with("empty",fixture.package_bytes(&w))
     defer os.remove_all(folder)
-    _,error:=importer.import_model(path,FORMATS[:],{ignore_stored=true})
+    _,error:=importer.import_model(path,FORMATS[:])
     testing.expect_value(t,error.code,importer.Error_Code.Unsupported)
 }
 
@@ -147,7 +147,7 @@ the_simple_collision_of_a_mesh_is_its_colliders_as_authored :: proc(t:^testing.T
     }
     folder,path:=project_with("body",fixture.static_mesh_package(f))
     defer os.remove_all(folder)
-    model,error:=importer.import_model(path,FORMATS[:],{ignore_stored=true})
+    model,error:=importer.import_model(path,FORMATS[:])
     if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
     defer importer.model_destroy(&model)
     collision:=model.meshes[0].collision
@@ -183,12 +183,15 @@ a_material_of_an_unmounted_engine_is_the_grid_of_mirai :: proc(t:^testing.T) {
     defer os.remove_all(folder)
     options:=Options{engine_content="-"}
     formats:=[1]importer.Format{format(&options)}
-    model,error:=importer.import_model(path,formats[:],{ignore_stored=true})
+    // The grid is a program the import writes in the shaders of the project.
+    model,error:=importer.import_model(path,formats[:],{root=folder})
     if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
     defer importer.model_destroy(&model)
     if !testing.expect_value(t,len(model.materials),2) {return}
     program :: proc(m:importer.Imported_Material) -> string {m:=m;return strings.clone(strings.truncate_to_byte(string(m.info.program[:]),0),context.temp_allocator)}
     testing.expect_value(t,program(model.materials[0]),GRID_PROGRAM)
+    written,_:=os.read_entire_file(fmt.tprintf("%s/shaders/%s.slang",folder,GRID_PROGRAM),context.temp_allocator)
+    testing.expect_value(t,string(written),GRID_SOURCE)
     testing.expect_value(t,program(model.materials[1]),"")
     named:=false
     for w in model.warnings {if strings.contains(w,"/Engine/EngineMaterials/M_Paint") && strings.contains(w,"grid of Mirai") {named=true}}
@@ -252,7 +255,7 @@ a_mesh_holds_the_uv_sets_the_material_of_each_slot_reads :: proc(t:^testing.T) {
         _=os.write_entire_file(fmt.tprintf("%s/Content/Textures/T_Grain.uasset",folder),material_fixture.texture_package("/Game/Textures/T_Grain","T_Grain",pixels,4,4))
         options:=Options{engine_content="-"}
         formats:=[1]importer.Format{format(&options)}
-        model,error:=importer.import_model(path,formats[:],{ignore_stored=true})
+        model,error:=importer.import_model(path,formats[:])
         if !testing.expectf(t,error.code==.None,"%s: %s",c.name,error.message) {continue}
         defer importer.model_destroy(&model)
         if !testing.expect_value(t,len(model.meshes),1) {continue}
@@ -282,7 +285,7 @@ a_package_of_a_texture_is_that_texture :: proc(t:^testing.T) {
     for &v,i in pixels {v=u8(i*13)}
     folder,path:=project_with("texture",material_fixture.texture_package("/Game/Meshes/SM_Fixture","T_Rock",pixels,4,4))
     defer os.remove_all(folder)
-    model,error:=importer.import_model(path,FORMATS[:],{ignore_stored=true})
+    model,error:=importer.import_model(path,FORMATS[:])
     if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
     defer importer.model_destroy(&model)
     if !testing.expect_value(t,len(model.images),1) {return}

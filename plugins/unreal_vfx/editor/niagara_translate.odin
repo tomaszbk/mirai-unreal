@@ -232,18 +232,17 @@ niagara_writer :: proc(c:^unreal_scene.Context,sys:^Niagara_System,e:^Unreal_Emi
     return w
 }
 
-// The program of an emitter goes into the build, and its bindings go with the emitter.
+// The program of an emitter goes to the shaders of the project, and its bindings go with the emitter.
 @(private)
 niagara_emitter_program :: proc(c:^unreal_scene.Context,sys:^Niagara_System,e:^Unreal_Emitter,system_name,label:string) {
     w:=niagara_writer(c,sys,e,system_name)
     if !niagara_program(&w,e.source) {return}
-    address,error:=importer.output_program(&c.outputs,strings.to_string(w.out))
+    name,error:=importer.output_program(&c.outputs,strings.to_string(w.out))
     if error.code!=.None {
-        unreal_scene.warn(c,"%s, %s: its Vfx program could not be stored: %s",
-            label,e.name,error.message)
+        unreal_scene.warn(c,"%s, %s: its Vfx program could not be written: %s",label,e.name,error.message)
         return
     }
-    base.text_set(e.info.program[:],asset.generated_program_id(address,context.temp_allocator))
+    base.text_set(e.info.program[:],name)
     if len(w.tex_params)>0 {
         params:=make([dynamic]effect.Particle_Parameter,context.temp_allocator)
         append(&params,..e.parameters)

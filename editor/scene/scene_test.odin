@@ -674,7 +674,7 @@ a_dome_that_encloses_the_level_is_its_sky_and_is_not_drawn :: proc(t:^testing.T)
             for a in report.imports.assets {
                 if a.id!=sky.material || a.kind!=asset.KIND_MATERIAL {continue}
                 file:asset.Asset
-                if !testing.expect_value(t,importer.written_open(imports,a,&file,context.temp_allocator),asset.Error.None) {break}
+                if !testing.expect_value(t,asset.asset_load(&file,a.path,context.temp_allocator),asset.Error.None) {break}
                 defer asset.asset_close(&file)
                 view,view_error:=asset.material_view(&file,&types)
                 if testing.expect_value(t,view_error,asset.Error.None) {program=strings.clone(base.text_get(view.info.program[:]),context.temp_allocator)}
@@ -687,7 +687,7 @@ a_dome_that_encloses_the_level_is_its_sky_and_is_not_drawn :: proc(t:^testing.T)
         // The background as the level draws the dome; the image the sky light
         // lights by, the same above the horizon and black under it, as its
         // lower hemisphere is.
-        background:=sky_texture(&report,imports,&types,sky.background_image)
+        background:=sky_texture(&report,&types,sky.background_image)
         defer asset.asset_close(&background.file)
         if !testing.expectf(t,background.ok,"case %d: the background is a .tex of the import",n) {continue}
         view:=background.view
@@ -703,7 +703,7 @@ a_dome_that_encloses_the_level_is_its_sky_and_is_not_drawn :: proc(t:^testing.T)
             testing.expectf(t,abs(abs(real(q)*real(quarter)+imag(q)*imag(quarter)+jmag(q)*jmag(quarter)+kmag(q)*kmag(quarter))-1)<1e-4,"case %d: the Sky turns as the cube: %v",n,place.rotation)
             testing.expectf(t,sky.image!=sky.background_image && width>8,"case %d: the cube lights; the dome shows shaded: %dx%d",n,width,height)
         } else if c.lit {
-            lighting:=sky_texture(&report,imports,&types,sky.image)
+            lighting:=sky_texture(&report,&types,sky.image)
             defer asset.asset_close(&lighting.file)
             if !testing.expectf(t,lighting.ok,"case %d: the image it lights by is a .tex of the import",n) {continue}
             lit:=asset.texture_mip(lighting.view,0)
@@ -786,9 +786,9 @@ under_lumen_the_indirect_lighting_intensity_of_a_post_process_scales_no_light ::
 @(private="file")
 Sky_Texture :: struct {file:asset.Asset,view:asset.Texture_View,ok:bool}
 @(private="file")
-sky_texture :: proc(report:^Level_Report,s:^store.Store,types:^asset.Types,id:base.Asset_Id) -> (v:Sky_Texture) {
+sky_texture :: proc(report:^Level_Report,types:^asset.Types,id:base.Asset_Id) -> (v:Sky_Texture) {
     for a in report.imports.assets {
-        if a.id!=id || a.kind!=asset.KIND_TEXTURE || importer.written_open(s,a,&v.file,context.temp_allocator)!=.None {continue}
+        if a.id!=id || a.kind!=asset.KIND_TEXTURE || asset.asset_load(&v.file,a.path,context.temp_allocator)!=.None {continue}
         error:asset.Error
         v.view,error=asset.texture_view(&v.file,types)
         v.ok=error==.None
@@ -1072,8 +1072,8 @@ a_map_imported_on_a_job_system_writes_the_bytes_one_thread_writes :: proc(t:^tes
     defer fixture.store_close(imports)
     first,error:=level_import(f.map_path,fixture.into(f.mirai,imports),engine_content="-")
     if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
-    objects:=make(map[base.Asset_Id]store.Hash,context.temp_allocator)
-    for w in first.imports.assets {objects[w.id]=w.object}
+    paths:=make(map[base.Asset_Id]string,context.temp_allocator)
+    for w in first.imports.assets {paths[w.id]=strings.clone(w.path,context.temp_allocator)}
     level_report_destroy(&first)
     written:=make(map[string]string,context.temp_allocator)
     walker:=os.walker_create(fmt.tprintf("%s/assets",f.mirai))
@@ -1090,7 +1090,7 @@ a_map_imported_on_a_job_system_writes_the_bytes_one_thread_writes :: proc(t:^tes
     defer jobs.system_destroy(&js)
     again,again_error:=level_import(f.map_path,fixture.into(f.mirai,imports,{rebuild=true,worker={system=&js}}),engine_content="-")
     if !testing.expectf(t,again_error.code==.None,"%s",again_error.message) {return}
-    for w in again.imports.assets {testing.expectf(t,objects[w.id]==w.object,"%s is the same object",w.name)}
+    for w in again.imports.assets {testing.expectf(t,paths[w.id]==w.path,"%s is the same file",w.name)}
     level_report_destroy(&again)
     for path,bytes in written {
         now,_:=os.read_entire_file(path,context.temp_allocator)
@@ -1193,7 +1193,7 @@ a_sky_light_of_a_cubemap_lights_from_its_image_by_its_intensity_turned_as_unreal
         if !testing.expect(t,found && has_sky && sky.image!={},"the Sky draws an image") {return}
         file:asset.Asset
         opened:=false
-        for a in report.imports.assets {if a.id==sky.image && a.kind==asset.KIND_TEXTURE {opened=importer.written_open(imports,a,&file,context.temp_allocator)==.None}}
+        for a in report.imports.assets {if a.id==sky.image && a.kind==asset.KIND_TEXTURE {opened=asset.asset_load(&file,a.path,context.temp_allocator)==.None}}
         if !testing.expect(t,opened,"the image is a .tex of the import") {return}
         defer asset.asset_close(&file)
         view,view_error:=asset.texture_view(&file,&types)

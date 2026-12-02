@@ -10,6 +10,7 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "mirai:asset"
+import "mirai:project"
 import importer "mirai:cook/import"
 import "mirai:cook/textures"
 import "project:plugins/unreal/editor/kraken"
@@ -493,24 +494,32 @@ material_cook :: proc(b:^Builder,m:^Built_Material,built:^Built_Textures,options
     }
 }
 
-// The program of a translation as a file of the shaders of a project,
-// written when it is not there with the same text. "" when it has none.
-program_write :: proc(t:^material.Translated_Material,shaders:string) -> (path:string,error:importer.Error) {
-    if t.program.name=="" {return}
+NOISE_FILE :: "unreal_noise.slang"
+NOISE :: #load("../../../shaders/unreal_noise.slang",string)
+
+// Writes a program of an import without outputs (a package alone) as
+// shaders/<name>.slang of the project at root, with Unreal's noise when it
+// includes it: the project keeps both without this plugin. Its file.
+program_write :: proc(source,root:string) -> (path:string,error:importer.Error) {
+    name:=importer.program_name(source)
+    if root=="" || name=="" {return "",importer.error_make(.Write,"a generated program is written in the shaders of a project")}
+    shaders:=project.folder_path(root,.Shaders,context.temp_allocator)
     if os.make_directory_all(shaders)!=nil && !os.is_dir(shaders) {return "",importer.error_make(.Write,"the folder %s could not be created",shaders)}
-    path,_=filepath.join({shaders,strings.concatenate({t.program.name,".slang"},context.temp_allocator)},context.temp_allocator)
-    if existing,read_error:=serial.file_read(path,context.temp_allocator);read_error==.None && string(existing)==t.program.source {return}
-    if serial.file_write_atomic(path,transmute([]u8)t.program.source)!=.None {return "",importer.error_make(.Write,"%s could not be written",path)}
-    return
+    files:=[2][2]string{{fmt.tprintf("%s.slang",name),source},{NOISE_FILE,NOISE}}
+    count:=2 if strings.contains(source,"#include \"" + NOISE_FILE + "\"") else 1
+    for file in files[:count] {
+        at:=project.path(shaders,file[0],allocator=context.temp_allocator)
+        if existing,read_error:=serial.file_read(at,context.temp_allocator);read_error==.None && string(existing)==file[1] {continue}
+        if serial.file_write_atomic(at,transmute([]u8)file[1])!=.None {return "",importer.error_make(.Write,"%s could not be written",at)}
+    }
+    return project.path(shaders,files[0][0],allocator=context.temp_allocator),{}
 }
 
-// Binds a generated Surface from the build being written.
-program_store :: proc(
-    outputs:^importer.Outputs,source:string,info:^asset.Material_Info,
-) -> importer.Error {
-    address,error:=importer.output_program(outputs,source)
+// Writes the program source declares with the outputs, and info names it.
+program_store :: proc(outputs:^importer.Outputs,source:string,info:^asset.Material_Info) -> importer.Error {
+    name,error:=importer.output_program(outputs,source)
     if error.code!=.None {return error}
-    base.text_set(info.program[:],asset.generated_program_id(address,context.temp_allocator))
+    base.text_set(info.program[:],name)
     return {}
 }
 
@@ -630,7 +639,7 @@ image_output :: proc(outputs:^importer.Outputs,model:^importer.Imported_Model,im
 
 // Writes translated materials as .mat files, with the .tex of their images,
 // as parts of the import of outputs, named prefix and their names; their
-// programs go to shaders, the shaders folder of the project. Importing the
+// programs go to the shaders of the project (program_store). Importing the
 // same source again updates the same files and keeps what was changed in
 // them. shared, a builder over lib, keeps the textures it decodes for the
 // next; lock, when given, is held while lib and the builder are used. With

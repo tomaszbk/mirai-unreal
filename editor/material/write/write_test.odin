@@ -122,7 +122,7 @@ written_find :: proc(report:^importer.Import_Report,name:string,kind:asset.Fourc
 
 // Materials are written as .mat with their images as .tex; a texture read
 // as it is is one .tex for every material that reads it. Generated source is
-// stored by address and its parameters are in the material. Importing
+// a program of the shaders of the project and its parameters are in the material. Importing
 // again keeps a parameter value changed after the import.
 @(test)
 translated_materials_are_written_with_their_images_and_programs :: proc(t:^testing.T) {
@@ -173,21 +173,12 @@ translated_materials_are_written_with_their_images_and_programs :: proc(t:^testi
     flow,flow_ok:=mat_read(t,&types,written_find(&report,"Flow",asset.KIND_MATERIAL).path,&flow_file)
     if !flow_ok {return}
     program:=base.text_get(flow.info.program[:])
-    address,generated:=asset.generated_program_address(program)
-    if !testing.expect(t,generated) {return}
+    testing.expect_value(t,program,translated[1].program.name)
     if testing.expect_value(t,len(report.programs),1) {
         testing.expect_value(t,report.programs[0],program)
     }
-    s,opened:=store.open(fmt.tprintf("%s/.mirai/store",folder),context.temp_allocator)
-    if !testing.expect_value(t,opened,store.Error.None) {return}
-    defer store.close(&s)
-    object,read_error:=store.object_open(&s,address)
-    if !testing.expect_value(t,read_error,store.Error.None) {return}
-    defer store.object_close(&object)
-    written_source:=make([]u8,int(store.object_size(&object)),context.temp_allocator)
-    testing.expect_value(t,store.object_read(&object,0,written_source),store.Error.None)
+    written_source,_:=os.read_entire_file(fmt.tprintf("%s/shaders/%s.slang",folder,program),context.temp_allocator)
     testing.expect_value(t,string(written_source),translated[1].program.source)
-    testing.expect(t,!os.exists(fmt.tprintf("%s/shaders",folder)))
     if !testing.expect_value(t,len(flow.parameters),2) {return}
     testing.expect(t,flow.parameters[0].kind==.Texture && flow.parameters[0].texture==albedo.id)
     testing.expect_value(t,flow.parameters[1].value[0],f64(f32(0.2)))
