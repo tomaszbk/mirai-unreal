@@ -67,7 +67,7 @@ cooked_cloth_emits_skinned_proxy_4ch_rgba_physical_config_and_tapered_colliders 
                 {"indices": [0], "skeleton_indices": [1], "weights": [1.0]},
                 {"indices": [0, 1], "skeleton_indices": [1, 2], "weights": [0.7, 0.3]},
                 {"indices": [1, 2], "skeleton_indices": [2, 3], "weights": [0.4, 0.6]},
-                {"indices": [2], "weights": [1.0]}
+                {"indices": [2], "skeleton_indices": [3], "weights": [1.0]}
             ]
         },
         "colliders": [
@@ -112,7 +112,8 @@ cooked_cloth_emits_skinned_proxy_4ch_rgba_physical_config_and_tapered_colliders 
     // Vertex 3 used local index [2] -> mapped through used_bone_indices[2] == 3.
     testing.expect_value(t, parsed.bone_data[3].indices[0], u16(3))
 
-    res, err := cooked_cloth_translate(doc, bones, proxy_id, alloc)
+    skel_id := base.asset_id_named("test-cape-skeleton")
+    res, err := cooked_cloth_translate(doc, bones, proxy_id, alloc, skeleton_id = skel_id)
     if !testing.expect(t, err == nil, "cooked cloth translates cleanly") {return}
     defer cooked_cloth_destroy(&res)
 
@@ -129,11 +130,13 @@ cooked_cloth_emits_skinned_proxy_4ch_rgba_physical_config_and_tapered_colliders 
     // - quadratic aerodynamics dimensionless Cd / Cl
     testing.expectf(t, abs(res.cloth.drag - 2.4) < 1e-4, "drag Cd %v", res.cloth.drag)
     testing.expectf(t, abs(res.cloth.lift - 0.5) < 1e-4, "lift Cl %v", res.cloth.lift)
-    // - XPBD compliance: edge_stiffness=1.0 -> 0.0; bend_stiffness=0.9 -> ((1-k)/k)*(10/(3*rho*A^2))*sub_dt^2
+    // - XPBD compliance with exponential stiffness curve k_eff = (1000^k - 1)/999:
+    //   edge_stiffness=1.0 -> 0.0; bend_stiffness=0.9 -> ((1-k_eff)/k_eff)*(16/(3*rho*A^2))*sub_dt^2
     //   area = 0.5 m^2, nv = 4 => A = 0.125 m^2, rho = CLOTH_DEFAULT.density (0.35), sub_dt = 1/360 s
-    want_bend := f32(((1.0 - 0.9) / 0.9) * (10.0 / (3.0 * f64(mcloth.CLOTH_DEFAULT.density) * 0.125 * 0.125)) * (1.0 / (360.0 * 360.0)))
+    k_eff := (math.pow(1000.0, 0.9) - 1.0) / 999.0
+    want_bend := f32(((1.0 - k_eff) / k_eff) * (16.0 / (3.0 * f64(mcloth.CLOTH_DEFAULT.density) * 0.125 * 0.125)) * (1.0 / (360.0 * 360.0)))
     testing.expectf(t, abs(res.cloth.stretch_compliance) < 1e-7, "stretch_compliance %v", res.cloth.stretch_compliance)
-    testing.expectf(t, abs(res.cloth.bend_compliance - want_bend) < 1e-5, "bend_compliance %v vs %v", res.cloth.bend_compliance, want_bend)
+    testing.expectf(t, abs(res.cloth.bend_compliance - want_bend) < 1e-4, "bend_compliance %v vs %v", res.cloth.bend_compliance, want_bend)
     // - anim_drive = -60 * ln(1 - 0.2)
     want_drive := f32(-60.0 * math.ln(f64(0.8)))
     testing.expectf(t, abs(res.cloth.anim_drive - want_drive) < 1e-3, "anim_drive %v vs %v", res.cloth.anim_drive, want_drive)
@@ -513,7 +516,8 @@ uncooked_clothing_asset_decodes_skin_weights_4ch_maps_and_tapered_capsules :: pr
 
     // Verify the decoded uncooked Cloth_Source builds a valid skinned proxy .mesh with outward winding.
     proxy_id := base.asset_id_named("uncooked-cape-proxy")
-    bytes, max_d, merr := cloth_proxy_mesh_bytes(&src, proxy_id, nil, context.temp_allocator)
+    skel_id := base.asset_id_named("uncooked-cape-skeleton")
+    bytes, max_d, merr := cloth_proxy_mesh_bytes(&src, proxy_id, nil, context.temp_allocator, skeleton_id = skel_id)
     testing.expect_value(t, merr, asset.Error.None)
     testing.expect(t, len(bytes) > 0, "uncooked proxy .mesh encoded")
     testing.expectf(t, abs(max_d - 0.75) < 1e-5, "max_d %v", max_d)
@@ -534,4 +538,37 @@ uncooked_clothing_asset_decodes_skin_weights_4ch_maps_and_tapered_capsules :: pr
     gn := linalg.normalize(linalg.cross(dverts[didx[1]].position - dverts[didx[0]].position, dverts[didx[2]].position - dverts[didx[0]].position))
     vn := mm.normal_unpack(dverts[didx[0]].normal)
     testing.expectf(t, linalg.dot(gn, vn) > 0.99, "uncooked converted triangle must point outward (dot=%v)", linalg.dot(gn, vn))
+
+    // Cone tip (radius > 0, radius_b == 0) must stay a cone (oriented with radius=0 at point_a,
+    // radius_b > 0 at point_b), never fattened into a uniform cylinder; anim_drive Low floor
+    // must survive when the map contains zeros.
+    cone_src := Cloth_Source{
+        name                 = "ConeAndLowFloor",
+        vertices             = {{0, 1, 0}, {0.5, 1, 0}, {0, 0, 0}},
+        indices              = {0, 1, 2},
+        anim_drive_stiffness = {0.0, 0.0, 1.0},
+        config               = Cloth_Config_Source{
+            anim_drive_stiffness      = 0.1,
+            anim_drive_stiffness_high = 0.5,
+        },
+        colliders = {{
+            bone     = "pelvis",
+            kind     = .Capsule,
+            point_a  = {0, 0, 0},
+            point_b  = {0, 0.2, 0},
+            radius   = 0.14,
+            radius_b = 0.0,
+            friction = 0.2,
+        }},
+    }
+    cone_comp := cloth_component_from_source(&cone_src, base.asset_id_named("cone-proxy"))
+    testing.expect_value(t, cone_comp.weight_mode, mcloth.Cloth_Weight_Mode.Vertex_Colors)
+    want_peak_drive := f32(-60.0 * math.ln(0.5))
+    testing.expectf(t, abs(cone_comp.anim_drive - want_peak_drive) < 1e-3, "anim_drive peak %v vs %v", cone_comp.anim_drive, want_peak_drive)
+    cone_cols, cone_drop := cloth_colliders_from_source(&cone_src, {"pelvis"})
+    testing.expect_value(t, cone_drop, 0)
+    testing.expect_value(t, cone_cols.count, u32(1))
+    testing.expectf(t, cone_cols.items[0].radius == 0, "cone tip radius must be 0, got %v", cone_cols.items[0].radius)
+    testing.expectf(t, abs(cone_cols.items[0].radius_b - 0.14) < 1e-5, "cone base radius_b %v", cone_cols.items[0].radius_b)
+    testing.expectf(t, abs(cone_cols.items[0].point_a.y - 0.2) < 1e-5, "swapped cone tip at point_a %v", cone_cols.items[0].point_a)
 }

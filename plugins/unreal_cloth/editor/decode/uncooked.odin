@@ -347,7 +347,7 @@ uncooked_physics_asset_colliders :: proc(
                 pa_ue := shape.center - axis * shape.size.y
                 pb_ue := shape.center + axis * shape.size.y
                 ra := shape.size.x * cooked.UNREAL_TO_MIRAI_SCALE
-                rb := (shape.size.z if shape.size.z > 0 else shape.size.x) * cooked.UNREAL_TO_MIRAI_SCALE
+                rb := shape.size.z * cooked.UNREAL_TO_MIRAI_SCALE
                 if ra < 0 || rb < 0 || !(max(ra, rb) > 0) {continue}
                 append(&out, Cloth_Collider_Source{
                     bone     = strings.clone(bone, allocator),

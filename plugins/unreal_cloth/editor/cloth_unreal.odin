@@ -114,7 +114,9 @@ skeletal_cloth :: proc(c: ^unreal_scene.Context, a, k: int, e: base.Entity_Id) {
 
     proxy_name := fmt.tprintf("%s_cloth_proxy", cloth_src.name)
     proxy_id, proxy_path, import_info := unreal_scene.asset_place(c, asset.KIND_MESH, proxy_name, 0, ".mesh")
-    mesh_bytes, _, merr := decode.cloth_proxy_mesh_bytes(&cloth_src, proxy_id, &import_info, context.temp_allocator, joints = rig_joints[:])
+    skeleton_id: base.Asset_Id
+    if mi, has_mi := c.meshes[mesh_path]; has_mi {skeleton_id = mi.skeleton}
+    mesh_bytes, _, merr := decode.cloth_proxy_mesh_bytes(&cloth_src, proxy_id, &import_info, context.temp_allocator, skeleton_id = skeleton_id, joints = rig_joints[:])
     if merr != .None {
         unreal_scene.warn(c, "%s: cloth proxy mesh could not be built (%v)", cloth_src.name, merr)
         return

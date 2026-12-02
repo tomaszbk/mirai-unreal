@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:math"
 import "core:mem"
 import "core:strings"
+import "mirai:asset"
 import "mirai:std/base"
 import mcloth "plugins:cloth/runtime"
 import cooked "project:plugins/unreal/editor/cooked"
@@ -246,20 +247,6 @@ cooked_cloth_source_parse :: proc(
         if len(bd_arr) != len(v_arr) {
             return {}, cooked.Error{"cloth", "mesh.bone_data length differs from mesh.vertices"}
         }
-        bone_map := src.used_bone_indices
-        if len(bone_map) == 0 && len(src.used_bone_names) > 0 && len(bone_names) > 0 {
-            resolved := make([]i32, len(src.used_bone_names), context.temp_allocator)
-            for name, k in src.used_bone_names {
-                resolved[k] = -1
-                for target, j in bone_names {
-                    if strings.equal_fold(target, name) {
-                        resolved[k] = i32(j)
-                        break
-                    }
-                }
-            }
-            bone_map = resolved
-        }
         src.bone_data = make([]Cloth_Bone_Influence, len(bd_arr), allocator)
         for item, i in bd_arr {
             bo, is_obj := j_obj(item)
@@ -267,17 +254,13 @@ cooked_cloth_source_parse :: proc(
                 return {}, cooked.Error{"cloth", fmt.tprintf("invalid mesh.bone_data entry at %d", i)}
             }
             skel_arr, has_skel := j_arr(bo["skeleton_indices"])
-            idx_arr, has_idx := j_arr(bo["indices"])
             w_arr, has_w := j_arr(bo["weights"])
-            if !has_w {continue}
-            use_skel := has_skel && len(skel_arr) > 0
-            src_arr := skel_arr if use_skel else idx_arr
-            if !use_skel && !has_idx {continue}
-            cnt := min(len(src_arr), len(w_arr), 16)
+            if !has_w || !has_skel || len(skel_arr) == 0 {continue}
+            cnt := min(len(skel_arr), len(w_arr), 16)
             raw_idx: [16]u16
             raw_w: [16]f32
             for k in 0 ..< cnt {
-                bi, bi_ok := j_f32(src_arr[k], -1)
+                bi, bi_ok := j_f32(skel_arr[k], -1)
                 bw, bw_ok := j_f32(w_arr[k], -1)
                 if !bi_ok || !bw_ok || bi < 0 || bi > f32(max(u16)) || bw < 0 {
                     return {}, cooked.Error{"cloth", fmt.tprintf("invalid skin influence at vertex %d[%d]", i, k)}
@@ -285,8 +268,7 @@ cooked_cloth_source_parse :: proc(
                 raw_idx[k] = u16(bi)
                 raw_w[k] = bw
             }
-            map_slice: []i32 = nil if use_skel else bone_map
-            src.bone_data[i] = cloth_normalize_influences(raw_idx[:cnt], raw_w[:cnt], map_slice, src.reference_bone_index)
+            src.bone_data[i] = cloth_normalize_influences(raw_idx[:cnt], raw_w[:cnt], nil, src.reference_bone_index)
         }
     }
 
@@ -359,6 +341,8 @@ cooked_cloth_translate :: proc(
     bone_names: []string,
     proxy_id: base.Asset_Id = {},
     allocator := context.allocator,
+    skeleton_id: base.Asset_Id = {},
+    joints: []asset.Rig_Joint = nil,
 ) -> (out: Cooked_Cloth_Asset, err: Maybe(cooked.Error)) {
     src, perr := cooked_cloth_source_parse(json_text, context.temp_allocator, bone_names)
     if perr != nil {return {}, perr}
@@ -366,7 +350,7 @@ cooked_cloth_translate :: proc(
     id := proxy_id
     if id == {} {id = base.asset_id_named(fmt.tprintf("cloth_proxy:%s", src.name))}
 
-    mesh_bytes, _, merr := cloth_proxy_mesh_bytes(&src, id, nil, allocator)
+    mesh_bytes, _, merr := cloth_proxy_mesh_bytes(&src, id, nil, allocator, skeleton_id = skeleton_id, joints = joints)
     if merr != .None {
         return {}, cooked.Error{"cloth", fmt.tprintf("could not encode proxy .mesh (%v)", merr)}
     }

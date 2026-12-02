@@ -106,7 +106,7 @@ body_read :: proc(p:^unreal.Package,setup:unreal.Object_Ref,allocator:=context.a
     for &capsule in elements(p,&geometry,"SphylElems",&error) {
         if !collides(p,&capsule) {continue}
         radius,length:=real_of(p,&capsule,"Radius",1,&error),real_of(p,&capsule,"Length",1,&error)
-        append(&shapes,Body_Shape{kind=.Capsule,center=center(p,&capsule,&error),rotation=turn(p,&capsule,&error),size={f32(radius),f32(length)*0.5,0}})
+        append(&shapes,Body_Shape{kind=.Capsule,center=center(p,&capsule,&error),rotation=turn(p,&capsule,&error),size={f32(radius),f32(length)*0.5,f32(radius)}})
     }
     for &capsule in elements(p,&geometry,"TaperedCapsuleElems",&error) {
         if !collides(p,&capsule) {continue}

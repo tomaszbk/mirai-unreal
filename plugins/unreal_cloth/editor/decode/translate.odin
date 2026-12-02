@@ -199,6 +199,18 @@ cloth_normalize_influences :: proc(
     return out
 }
 
+// Effective per-vertex animation drive stiffness in [0..1]:
+// Low + w * (High - Low) when a map exists, else constant Low.
+@(private)
+cloth_vertex_anim_drive :: proc "contextless" (cfg: Cloth_Config_Source, map_vals: []f32, index: int) -> f32 {
+    low := clamp(cfg.anim_drive_stiffness, 0, 1) if finite_f32(cfg.anim_drive_stiffness) else 0
+    if len(map_vals) == 0 {return low}
+    high := clamp(cfg.anim_drive_stiffness_high, 0, 1) if finite_f32(cfg.anim_drive_stiffness_high) else 0
+    if !(high > 0) {high = low}
+    w := clamp(map_vals[index], 0, 1) if (index < len(map_vals) && finite_f32(map_vals[index])) else 0
+    return clamp(low + w * (high - low), 0, 1)
+}
+
 // Computes exact per-channel normalization scales for all 4 per-vertex maps
 // without averaging or dropping per-vertex variation.
 cloth_source_map_scales :: proc(src: ^Cloth_Source) -> (scales: Cloth_Map_Scales) {
@@ -228,13 +240,10 @@ cloth_source_map_scales :: proc(src: ^Cloth_Source) -> (scales: Cloth_Map_Scales
             if eff > scales.backstop_distance_m {scales.backstop_distance_m = eff}
         }
     }
-    if len(src.anim_drive_stiffness) == nv {
-        for s in src.anim_drive_stiffness {
-            if finite_f32(s) {
-                cs := clamp(s, 0, 1)
-                if cs > scales.anim_drive {scales.anim_drive = cs}
-            }
-        }
+    ad_slice := src.anim_drive_stiffness if len(src.anim_drive_stiffness) == nv else nil
+    for i in 0 ..< nv {
+        d := cloth_vertex_anim_drive(src.config, ad_slice, i)
+        if d > scales.anim_drive {scales.anim_drive = d}
     }
     return scales
 }
@@ -376,14 +385,9 @@ cloth_proxy_mesh_bytes :: proc(
             }
         }
         b_byte: u8 = quantize_channel(src.backstop_radius_m[i], scales.backstop_radius_m) if (has_br && scales.backstop_radius_m > 0) else 0
-        a_byte: u8 = 0
-        if has_ad && scales.anim_drive > 0 {
-            if finite_f32(src.anim_drive_stiffness[i]) {
-                a_byte = quantize_channel(clamp(src.anim_drive_stiffness[i], 0, 1), scales.anim_drive)
-            }
-        } else if !has_ad && finite_f32(src.config.anim_drive_stiffness) && src.config.anim_drive_stiffness > 0 {
-            a_byte = 255
-        }
+        ad_slice := src.anim_drive_stiffness if has_ad else nil
+        eff_ad := cloth_vertex_anim_drive(src.config, ad_slice, i)
+        a_byte: u8 = quantize_channel(eff_ad, scales.anim_drive) if scales.anim_drive > 0 else 0
         col := u32(r_byte) | (u32(g_byte) << 8) | (u32(b_byte) << 16) | (u32(a_byte) << 24)
         verts[i] = {
             position = pos,
@@ -398,7 +402,7 @@ cloth_proxy_mesh_bytes :: proc(
     mesh_joints: []asset.Rig_Joint
     skel_id: base.Asset_Id
     flags := asset.Mesh_Flags{.Has_Colors}
-    if len(src.bone_data) == nv {
+    if len(src.bone_data) == nv && skeleton_id != {} {
         skin_verts = make([]asset.Skin_Vertex, nv, context.temp_allocator)
         max_joint := 0
         for bd, i in src.bone_data {
@@ -423,22 +427,16 @@ cloth_proxy_mesh_bytes :: proc(
             skin_verts[i] = {joints = j, weights = q}
         }
         need_joints := max(max_joint + 1, 1)
-        if len(joints) >= need_joints {
+        if len(joints) > 0 {
+            if len(joints) < need_joints {return nil, 0, .Invalid}
             mesh_joints = joints
         } else {
             mesh_joints = make([]asset.Rig_Joint, need_joints, context.temp_allocator)
             for idx in 0 ..< need_joints {
-                if idx < len(joints) {
-                    mesh_joints[idx] = joints[idx]
-                } else {
-                    mesh_joints[idx] = {node = u32(idx), inverse_bind = mm.Mat4(1)}
-                }
+                mesh_joints[idx] = {node = u32(idx), inverse_bind = mm.Mat4(1)}
             }
         }
         skel_id = skeleton_id
-        if skel_id == {} {
-            skel_id = base.asset_id_named(fmt.tprintf("cloth_proxy_skel:%s", src.name != "" ? src.name : "ClothProxy"))
-        }
         flags += {.Skinned}
     }
 
@@ -501,11 +499,20 @@ cloth_frame_fraction_to_rate :: proc "contextless" (fraction: f32) -> f32 {
     return f32(-f64(CLOTH_REF_FRAME_HZ) * math.ln(1.0 - d))
 }
 
+// Exponential stiffness curve mapping UI/config slider [0..1] to effective
+// per-step PBD stiffness: (1000^k - 1) / 999 (0 -> 0, 1 -> 1).
+cloth_stiffness_curve :: proc "contextless" (stiffness: f32) -> f64 {
+    if !finite_f32(stiffness) || !(stiffness > 0) {return 0}
+    k := clamp(f64(stiffness), 0.0, 1.0)
+    if k >= 1.0 {return 1.0}
+    return (math.pow(1000.0, k) - 1.0) / 999.0
+}
+
 // Converts a dimensionless PBD stretch stiffness k in [0..1] into Mirai XPBD
 // stretch compliance (m/N = s^2/kg) for average vertex area A_v (m^2), surface
-// density rho (kg/m^2), and substep sub_dt (s). With Mirai's geometry scale
-// L^2 / edge_area ~= 2 / sqrt(3), solving k = w_sum / (w_sum + alpha * scale):
-//   compliance = ((1 - k) / k) * (2 / (rho * A_v)) * (sqrt(3) / 2) * sub_dt^2.
+// density rho (kg/m^2), and substep sub_dt (s). Applies the exponential
+// stiffness curve before solving k_eff = w_sum / (w_sum + alpha * scale):
+//   compliance = ((1 - k_eff) / k_eff) * (sqrt(3) / (rho * A_v)) * sub_dt^2.
 cloth_pbd_stretch_to_compliance :: proc "contextless" (
     stiffness: f32,
     avg_area_m2: f32,
@@ -513,8 +520,8 @@ cloth_pbd_stretch_to_compliance :: proc "contextless" (
     sub_dt: f32,
     max_compliance: f32,
 ) -> f32 {
-    if !finite_f32(stiffness) || !(stiffness > 0) {return max_compliance}
-    k := clamp(f64(stiffness), 0.0, 1.0)
+    k := cloth_stiffness_curve(stiffness)
+    if !(k > 0) {return max_compliance}
     if k >= 1.0 {return 0}
     m0 := max(f64(density_kg_m2) * f64(avg_area_m2), 1e-5)
     dt := max(f64(sub_dt), 1e-5)
@@ -526,8 +533,8 @@ cloth_pbd_stretch_to_compliance :: proc "contextless" (
 // dihedral plate compliance (1/(N m) = s^2/(kg m^2)) for average vertex area
 // A_v (m^2), surface density rho (kg/m^2), and substep sub_dt (s).
 // For an equilateral triangle pair of edge L (edge_area = sqrt(3)/2 * L^2 ~= A_v),
-// sum w_i |grad_i|^2 ~= (1 / m0) * (10 / (3 * L^2)) and scale = edge_area / L^2:
-//   compliance = ((1 - k) / k) * (10 / (3 * rho * A_v^2)) * sub_dt^2.
+// sum w_i |grad_i|^2 ~= (1 / m0) * (16 / (3 * L^2)) and scale = edge_area / L^2:
+//   compliance = ((1 - k_eff) / k_eff) * (16 / (3 * rho * A_v^2)) * sub_dt^2.
 cloth_pbd_bend_to_compliance :: proc "contextless" (
     stiffness: f32,
     avg_area_m2: f32,
@@ -535,13 +542,13 @@ cloth_pbd_bend_to_compliance :: proc "contextless" (
     sub_dt: f32,
     max_compliance: f32,
 ) -> f32 {
-    if !finite_f32(stiffness) || !(stiffness > 0) {return max_compliance}
-    k := clamp(f64(stiffness), 0.0, 1.0)
+    k := cloth_stiffness_curve(stiffness)
+    if !(k > 0) {return max_compliance}
     if k >= 1.0 {return 0}
     a := max(f64(avg_area_m2), 1e-5)
     rho := max(f64(density_kg_m2), 0.01)
     dt := max(f64(sub_dt), 1e-5)
-    alpha := ((1.0 - k) / k) * (10.0 / (3.0 * rho * a * a)) * dt * dt
+    alpha := ((1.0 - k) / k) * (16.0 / (3.0 * rho * a * a)) * dt * dt
     return f32(clamp(alpha, 0.0, f64(max_compliance)))
 }
 
@@ -553,8 +560,10 @@ cloth_component_from_source :: proc(src: ^Cloth_Source, proxy_id: base.Asset_Id)
     if src == nil {return out}
 
     scales := cloth_source_map_scales(src)
+    nv := len(src.vertices)
+    has_any_map := nv > 0 && (len(src.max_distance_m) == nv || len(src.backstop_distance_m) == nv || len(src.backstop_radius_m) == nv || len(src.anim_drive_stiffness) == nv || scales.anim_drive > 0)
     // Channels RGBA carry MaxDistance, BackstopDistance, BackstopRadius, and AnimDrive.
-    out.weight_mode = .Vertex_Colors if len(src.max_distance_m) == len(src.vertices) && len(src.vertices) > 0 else .Auto_Top
+    out.weight_mode = .Vertex_Colors if has_any_map else .Auto_Top
     out.max_distance = max(scales.max_distance_m, 0)
     // Channels G and B carry per-vertex normalized backstop distance and radius;
     // component fields hold the exact per-channel maximum scales (metres), never averages.
@@ -607,18 +616,8 @@ cloth_component_from_source :: proc(src: ^Cloth_Source, proxy_id: base.Asset_Id)
         out.collision_margin = clamp(cfg.collision_thickness_m, 0.001, 0.5)
     }
     // Continuous exponential anim-drive rate (1/s) matched to 60 Hz per-frame
-    // blend stiffness; channel A modulates per-vertex strength by [0..1].
-    drive_s: f32 = 0
-    if scales.anim_drive > 0 {
-        peak_s := max(
-            finite_f32(cfg.anim_drive_stiffness) ? clamp(cfg.anim_drive_stiffness, 0, 1) : 0,
-            finite_f32(cfg.anim_drive_stiffness_high) ? clamp(cfg.anim_drive_stiffness_high, 0, 1) : 0,
-        )
-        drive_s = peak_s * scales.anim_drive
-    } else if finite_f32(cfg.anim_drive_stiffness) && cfg.anim_drive_stiffness > 0 {
-        drive_s = clamp(cfg.anim_drive_stiffness, 0, 1)
-    }
-    out.anim_drive = clamp(cloth_frame_fraction_to_rate(drive_s), 0.0, 300.0)
+    // peak blend stiffness; channel A encodes (Low + w * (High - Low)) / peak.
+    out.anim_drive = clamp(cloth_frame_fraction_to_rate(scales.anim_drive), 0.0, 300.0)
     return out
 }
 
@@ -695,11 +694,20 @@ cloth_colliders_from_source :: proc(
     }
 
     for c, idx in src.colliders {
+        pa := c.point_a
+        pb := c.point_b
         ra := c.radius
-        rb := c.radius_b if (c.kind == .Capsule && c.radius_b > 0) else ra
-        if !finite3(c.point_a) || !finite3(c.point_b) || !finite_f32(ra) || !finite_f32(rb) || ra < 0 || rb < 0 || !(max(ra, rb) > 0) {
+        rb := c.radius_b if c.kind == .Capsule else ra
+        if c.kind == .Capsule && rb < 0 {rb = ra}
+        if !finite3(pa) || !finite3(pb) || !finite_f32(ra) || !finite_f32(rb) || ra < 0 || rb < 0 || !(max(ra, rb) > 0) {
             dropped += 1
             continue
+        }
+        // In Cloth_Collider, radius_b == 0 means uniform radius; orient a zero-radius cone tip at
+        // point_a (radius = 0, radius_b > 0) so the tapered capsule keeps its exact cone geometry.
+        if c.kind == .Capsule && ra > 0 && rb == 0 {
+            pa, pb = pb, pa
+            ra, rb = rb, ra
         }
         joint: i32 = -1
         if len(bone_names) > 0 {
@@ -710,12 +718,12 @@ cloth_colliders_from_source :: proc(
             }
         }
 
-        pa_mesh := c.point_a
-        pb_mesh := c.point_b
+        pa_mesh := pa
+        pb_mesh := pb
         if bone_binds != nil && joint >= 0 && int(joint) < len(bone_binds) {
             bind := bone_binds[joint]
-            pa_mesh = (bind * [4]f32{c.point_a.x, c.point_a.y, c.point_a.z, 1}).xyz
-            pb_mesh = (bind * [4]f32{c.point_b.x, c.point_b.y, c.point_b.z, 1}).xyz
+            pa_mesh = (bind * [4]f32{pa.x, pa.y, pa.z, 1}).xyz
+            pb_mesh = (bind * [4]f32{pb.x, pb.y, pb.z, 1}).xyz
         }
         r_max := max(ra, rb)
         d_box, d_cen := segment_aabb_distance(pa_mesh, pb_mesh, lo, hi, centroid)
@@ -723,9 +731,9 @@ cloth_colliders_from_source :: proc(
         d_cen_surf := d_cen - r_max
 
         item := mcloth.Cloth_Collider{
-            point_a  = c.point_a,
+            point_a  = pa,
             radius   = ra,
-            point_b  = c.point_b,
+            point_b  = pb,
             bone     = joint,
             kind     = c.kind,
             friction = clamp(c.friction, 0, 1),

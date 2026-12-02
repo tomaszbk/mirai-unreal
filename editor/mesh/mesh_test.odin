@@ -299,7 +299,7 @@ the_body_setup_of_every_layout_reads_its_simple_shapes :: proc(t:^testing.T) {
         testing.expect_value(t,body.shapes[1].kind,Body_Shape_Kind.Sphere)
         testing.expect_value(t,body.shapes[1].size.x,30)
         testing.expect_value(t,body.shapes[2].kind,Body_Shape_Kind.Capsule)
-        testing.expect_value(t,body.shapes[2].size,[3]f32{10,20,0})
+        testing.expect_value(t,body.shapes[2].size,[3]f32{10,20,10})
         testing.expect_value(t,body.shapes[3].kind,Body_Shape_Kind.Convex)
         testing.expect_value(t,len(body.shapes[3].points),4)
         testing.expect_value(t,body.shapes[3].points[1],[3]f32{0,100,0})
