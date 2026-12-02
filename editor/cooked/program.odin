@@ -69,31 +69,31 @@ KNOWN_LAYOUTS :: [2][2]string{{"Scene","f7e1b302"},{SKIN_PASS_THROUGH,"fc97ef48"
 @(private="file")
 Member_Answer :: struct {name,value:string}
 
-// The view's uniform buffer. The world it speaks of is the render's: no translation, no tile.
-// The camera is toward the eye, as far as the point is deep. The point's place in the image and
-// its place in the world are tied by SVPositionToTranslatedWorld, which here takes the pixel of
-// the point to the point with the derivatives of the surface. What places the volumes of fog
-// and of the lights near the view is zero, as are the clip transform of the render-relative
-// world, the overrides a debug view adds, and the subsurface scattering after the pass.
+// The view's uniform buffer. Translated world puts the eye at the origin (PreViewTranslation =
+// -e.camera), so normalize(-TranslatedWorldPosition) equals e.eye (CameraVector) and
+// TranslatedWorldPosition - PreViewTranslation recovers e.position (WorldPosition). The point's
+// place in the image and its translated world place are tied by SVPositionToTranslatedWorld with
+// the surface derivatives. What places the volumes of fog and of the lights near the view is zero,
+// as are the clip transform, the overrides a debug view adds, and the subsurface scattering pass.
 @(private="file",rodata)
 view_members:=[?]Member_Answer{
     {"SVPositionToTranslatedWorld[row 0]","float4(e.position_dx, 0.0)"},
     {"SVPositionToTranslatedWorld[row 1]","float4(e.position_dy, 0.0)"},
     {"SVPositionToTranslatedWorld[row 2]",""},
-    {"SVPositionToTranslatedWorld[row 3]","float4(e.position - e.position_dx * e.pixel.x - e.position_dy * e.pixel.y, 1.0)"},
-    // The right, the up and the front of the camera, and where it is.
+    {"SVPositionToTranslatedWorld[row 3]","float4((e.position - e.camera) - e.position_dx * e.pixel.x - e.position_dy * e.pixel.y, 1.0)"},
+    // The right, the up and the front of the camera, and its translated-world origin.
     {"CameraViewToTranslatedWorld[row 0]","float4(normalize(e.position_dx), 0.0)"},
     {"CameraViewToTranslatedWorld[row 1]","float4(-normalize(e.position_dy), 0.0)"},
     {"CameraViewToTranslatedWorld[row 2]","float4(-e.eye, 0.0)"},
-    {"CameraViewToTranslatedWorld[row 3]","float4(e.position + e.eye * e.depth, 1.0)"},
+    {"CameraViewToTranslatedWorld[row 3]","float4(0.0, 0.0, 0.0, 1.0)"},
     {"ViewToClip[row 3]","float4(0.0, 0.0, 10.0, 0.0)"}, // a perspective
     {"ViewForward","-e.eye"},
     {"InvDeviceZToWorldZTransform","float4(1.0, 0.0, 0.0, 1e30)"}, // a device depth is the depth
     {"ScreenPositionScaleBias","float4(0.5, -0.5, 0.5, 0.5)"},
-    {"RelativeWorldCameraOriginTO","e.position + e.eye * e.depth"},
-    {"ViewOriginLow","e.position + e.eye * e.depth"},
-    {"TranslatedWorldCameraOrigin","e.position + e.eye * e.depth"},
-    {"WorldViewOriginLow","e.position + e.eye * e.depth"},
+    {"RelativeWorldCameraOriginTO","e.camera"},
+    {"ViewOriginLow","e.camera"},
+    {"TranslatedWorldCameraOrigin","float3(0.0)"},
+    {"WorldViewOriginLow","e.camera"},
     {"ViewSizeAndInvSize","float4(e.image, 1.0 / max(e.image, float2(1.0)))"},
     {"BufferSizeAndInvSize","float4(e.image, 1.0 / max(e.image, float2(1.0)))"},
     {"NumSceneColorMSAASamples","asfloat(1)"},
@@ -154,7 +154,7 @@ view_members:=[?]Member_Answer{
     {"GlobalVolumeWorldToUVAddAndMul[5]",""},
     {"ViewOriginHigh",""},
     {"ViewTilePosition",""},
-    {"RelativePreViewTranslationTO",""},
+    {"RelativePreViewTranslationTO","-e.camera"},
     {"TemporalAAJitter",""},
     {"ViewRectMin",""},
     {"FrameNumber",""},
@@ -834,6 +834,7 @@ struct Dx_Env {
     float4 particle_color; // of the particle that draws the point, at its age
     float particle_life;   // the share of its life that particle lived
     float3 eye;            // unit, from the point toward the eye
+    float3 camera;         // eye position in Unreal cm: position + eye * eye_distance
     float4 particle_data[4]; // what the particle gives its material, and which of them (bit i)
     uint particle_given;
     float particle_random;
@@ -887,6 +888,7 @@ void dx_env_fill(inout Dx_Env e, Mirai_Surface_Context ctx) {
     e.particle_color = ctx.particle_color;
     e.particle_life = ctx.particle_life;
     e.eye = dx_to_unreal(ctx.view_direction);
+    e.camera = e.position + e.eye * (ctx.eye_distance * 100.0);
     e.scene_depth = ctx.scene_depth * 100.0;
     for (int i = 0; i < 4; i++) e.particle_data[i] = ctx.particle_data[i];
     e.particle_given = ctx.particle_given;
@@ -1193,7 +1195,7 @@ cooked_shader_program :: proc(description,pixel,vertex:string,allocator:=context
             for i in 0..<3 {set(&w,"pin",in_.base+i,fmt.tprintf("d_c(e.normal[%d])",i))}
             set(&w,"pin",in_.base+3,"d_c(e.side)")
         case in_.semantic=="TEXCOORD"&&in_.index==9:
-            for i in 0..<3 {set(&w,"pin",in_.base+i,fmt.tprintf("d_make(e.position[%d], e.position_dx[%d], e.position_dy[%d])",i,i,i))}
+            for i in 0..<3 {set(&w,"pin",in_.base+i,fmt.tprintf("d_make(e.position[%d] - e.camera[%d], e.position_dx[%d], e.position_dy[%d])",i,i,i,i))}
         case in_.semantic=="TEXCOORD"&&in_.index==7:
             // The fog of the vertex: none of its colour, all of what is behind.
             set(&w,"pin",in_.base+3,"d_c(1.0)")

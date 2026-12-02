@@ -289,7 +289,7 @@ dx_output(e,0,0,3,d_c(0.5));
     if !testing.expectf(t,!bad,"a program of shifted named buffers builds: %v",e0) {return}
     wants:=[]string{
         "v1=dx_view(e,7);",
-        "    case 7: return float4(e.position - e.position_dx * e.pixel.x - e.position_dy * e.pixel.y, 1.0);",
+        "    case 7: return float4((e.position - e.camera) - e.position_dx * e.pixel.x - e.position_dy * e.pixel.y, 1.0);",
         "    case 300: { float4 r = float4(0.0); r.y = e.time; r.z = e.time; return r; }",
         "    case 302: return float4(1.0, 1.0, 1.0, 0.0);",
         "v2=asint(dx_translucent_pass(e,3));",
@@ -354,4 +354,37 @@ dx_output(e,3,0,0,d_c(v2[0]));
     testing.expect_value(t,len(p.notes),0)
     testing.expect(t,strings.contains(p.source,"v2=float4(0.25, 0.5, 0.75, 1.0);"),"MaterialCollection0 register 1 inlined")
     testing.expect(t,strings.contains(p.source,"v1=float4(0.0);"),"GlobalDistanceField textures answered with zero")
+}
+
+@(test)
+cooked_program_translated_world_centers_on_camera :: proc(t:^testing.T) {
+    description:=`{"Material":"MI_Fresnel","CodeHash":"1122334455667788","VertexFactory":"LocalVF",
+"Pixel":{"Shader":"003_Pixel","Function":"dx_pixel","Source":"pixel.slang",
+ "Inputs":[{"Id":0,"Semantic":"TEXCOORD","Index":9,"Rows":1,"Integer":false,"Used":true},
+           {"Id":1,"Semantic":"SV_Position","Index":0,"Rows":1,"Integer":false,"Used":true}],
+ "Outputs":[{"Id":0,"Semantic":"SV_Target","Index":0,"Rows":1,"Integer":false,"Used":true},
+            {"Id":1,"Semantic":"SV_Target","Index":1,"Rows":1,"Integer":false,"Used":true},
+            {"Id":2,"Semantic":"SV_Target","Index":2,"Rows":1,"Integer":false,"Used":true},
+            {"Id":3,"Semantic":"SV_Target","Index":3,"Rows":1,"Integer":false,"Used":true}],
+ "UniformBuffers":[{"Name":"View","Layout":"cfe9c681"}],
+ "Bindings":[{"Kind":"Constant_Buffer","Slot":0,"Buffer":"View","Size":6796,"Registers":[47,128],"Members":[
+               {"Register":47,"Names":["SVPositionToTranslatedWorld[row 3]"]},
+               {"Register":128,"Names":["RelativePreViewTranslationTO.xyz"]}]}]},
+"Parameters":{"Name":"MI_Fresnel","Evaluated":{"UniformBuffer":[],"TextureBindings":[]}}}`
+    pixel:=`void dx_pixel(inout Dx_Env e) {
+float4 v1=float4(0.0);
+float4 v2=float4(0.0);
+v1=dx_cb(e,0,47);
+v2=dx_cb(e,0,128);
+dx_output(e,3,0,0,d_c(v1[0] - v2[0]));
+}
+`
+    p,err:=cooked_shader_program(description,pixel,"",context.temp_allocator)
+    e0,bad:=err.?
+    if !testing.expectf(t,!bad,"translated world program builds: %v",e0) {return}
+    testing.expect_value(t,len(p.notes),0)
+    testing.expect(t,strings.contains(p.source,"e.camera = e.position + e.eye * (ctx.eye_distance * 100.0);"),"camera position uses eye_distance")
+    testing.expect(t,strings.contains(p.source,"case 47: return float4((e.position - e.camera) - e.position_dx * e.pixel.x - e.position_dy * e.pixel.y, 1.0);"),"SVPositionToTranslatedWorld centers on camera")
+    testing.expect(t,strings.contains(p.source,"case 128: { float4 r = float4(0.0); r.xyz = -e.camera; return r; }"),"RelativePreViewTranslationTO negates camera")
+    testing.expect(t,strings.contains(p.source,"e.pin[0] = d_make(e.position[0] - e.camera[0], e.position_dx[0], e.position_dy[0]);"),"TEXCOORD9 carries translated world position")
 }
