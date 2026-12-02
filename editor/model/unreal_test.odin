@@ -183,15 +183,14 @@ a_material_of_an_unmounted_engine_is_the_grid_of_mirai :: proc(t:^testing.T) {
     defer os.remove_all(folder)
     options:=Options{engine_content="-"}
     formats:=[1]importer.Format{format(&options)}
-    // The grid is a program the import writes in the shaders of the project.
+    // The grid is a program of the read, which the import writes in the shaders of the project.
     model,error:=importer.import_model(path,formats[:],{root=folder})
     if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
     defer importer.model_destroy(&model)
     if !testing.expect_value(t,len(model.materials),2) {return}
     program :: proc(m:importer.Imported_Material) -> string {m:=m;return strings.clone(strings.truncate_to_byte(string(m.info.program[:]),0),context.temp_allocator)}
     testing.expect_value(t,program(model.materials[0]),GRID_PROGRAM)
-    written,_:=os.read_entire_file(fmt.tprintf("%s/shaders/%s.slang",folder,GRID_PROGRAM),context.temp_allocator)
-    testing.expect_value(t,string(written),GRID_SOURCE)
+    testing.expect(t,slice.equal(model.programs,[]string{GRID_SOURCE}),"the read gives the grid's program")
     testing.expect_value(t,program(model.materials[1]),"")
     named:=false
     for w in model.warnings {if strings.contains(w,"/Engine/EngineMaterials/M_Paint") && strings.contains(w,"grid of Mirai") {named=true}}

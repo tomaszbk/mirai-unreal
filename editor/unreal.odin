@@ -98,13 +98,12 @@ map_prepare :: proc(cache:^store.Store,root:string,info:^core.World_Info,allocat
 }
 
 @(private)
-map_run :: proc(state:rawptr,source:string,options:importer.Import_Options,allocator:mem.Allocator) -> (report:importer.Import_Report,scene:string,error:importer.Error) {
+map_run :: proc(state:rawptr,source:string,options:importer.Import_Options,allocator:mem.Allocator) -> (report:importer.Import_Report,error:importer.Error) {
     state:=(^Map_State)(state)
     level,level_error:=unreal_scene.level_import(source,options,state.translators,reads=state.reads,allocator=allocator)
-    if level_error.code!=.None {return {},"",level_error}
+    if level_error.code!=.None {return {},level_error}
     report=level.imports
     level.imports={}
-    scene=strings.clone(level.scene_path,allocator)
     unreal_scene.level_report_destroy(&level)
     return
 }

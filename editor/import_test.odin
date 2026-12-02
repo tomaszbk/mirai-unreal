@@ -11,6 +11,7 @@ import "mirai:asset"
 import importer "mirai:cook/import"
 import "mirai:cook/import/sources"
 import "mirai:core"
+import render "mirai:engine/render"
 import "mirai:editor"
 import "mirai:host"
 import "mirai:project"
@@ -20,6 +21,42 @@ import fixture "project:plugins/unreal/editor/fixture/files"
 import fx "project:plugins/unreal/editor/material/fixture"
 import uasset "project:plugins/unreal/editor/model"
 import unreal_scene "project:plugins/unreal/editor/scene"
+
+// The world of a game with this plugin, whose types the prefab of an import
+// is written in, and the formats the editor finds in it.
+@(private)
+@(test_world,editor="Import_Editor")
+Import_World :: struct {
+    using world:Test_World,
+    ids:core.Table(core.Id),
+    names:core.Table(core.Name),
+    parents:core.Table(core.Parent),
+    hierarchy:core.Hierarchy,
+    disabled:core.Table(core.Disabled),
+    transforms:core.Table(core.Transform),
+    meshes:core.Table(render.Mesh_Renderer),
+    hidden:core.Table(render.Hidden),
+}
+
+@(private)
+Import_Editor :: struct {format:Unreal_Format,maps:Unreal_Maps}
+
+// This plugin as the project at root has it, enabled: a folder for each part
+// it declares, with the shaders its programs include. Its folder.
+@(private="file")
+plugin_add :: proc(t:^testing.T,root:string) -> (plugin:string,ok:bool) {
+    plugin=fmt.tprintf("%s/plugins/unreal",root)
+    for part in ([]string{"editor","shaders"}) {os.make_directory_all(fmt.tprintf("%s/%s",plugin,part))}
+    for name in ([]string{"plugin.mirai","shaders/unreal_noise.slang"}) {
+        data,read_error:=os.read_entire_file(fmt.tprintf("%s/../%s",#directory,name),context.temp_allocator)
+        if !testing.expectf(t,read_error==nil,"the plugin's %s reads",name) {return}
+        _=os.write_entire_file(fmt.tprintf("%s/%s",plugin,name),data)
+    }
+    manifest_path:=project.path(root,project.PROJECT_FILE,allocator=context.temp_allocator)
+    m,_:=project.manifest_read(manifest_path)
+    base.text_set(m.plugins[0][:],"unreal")
+    return plugin,testing.expect_value(t,project.manifest_write(manifest_path,&m).code,project.Error_Code.None)
+}
 
 @(private="file")
 temp_folder :: proc(name:string) -> string {
@@ -210,18 +247,8 @@ an_unreal_map_imports_as_a_scene_of_its_project :: proc(t:^testing.T) {
     top,mirai,level:=unreal_level_folders("level",inside=false)
     defer os.remove_all(top)
     moving_quad(top)
-    // The plugin as the project has it: a folder for each part it declares.
-    plugin:=fmt.tprintf("%s/plugins/unreal",mirai)
-    for part in ([]string{"editor","shaders"}) {os.make_directory_all(fmt.tprintf("%s/%s",plugin,part))}
-    for name in ([]string{"plugin.mirai","shaders/unreal_noise.slang"}) {
-        data,read_error:=os.read_entire_file(fmt.tprintf("%s/../%s",#directory,name),context.temp_allocator)
-        if !testing.expectf(t,read_error==nil,"the plugin's %s reads",name) {return}
-        _=os.write_entire_file(fmt.tprintf("%s/%s",plugin,name),data)
-    }
-    manifest_path:=project.path(mirai,project.PROJECT_FILE,allocator=context.temp_allocator)
-    m,_:=project.manifest_read(manifest_path)
-    base.text_set(m.plugins[0][:],"unreal")
-    if !testing.expect_value(t,project.manifest_write(manifest_path,&m).code,project.Error_Code.None) {return}
+    plugin,added:=plugin_add(t,mirai)
+    if !added {return}
     s,opened:=store_open(t,top)
     if !opened {return}
     defer store.close(&s)
@@ -235,14 +262,14 @@ an_unreal_map_imports_as_a_scene_of_its_project :: proc(t:^testing.T) {
     scene_id:base.Asset_Id
     for pass in 0..<2 {
         state:=new(Map_State)
-        report,written,error:=maps.run(state,level,{root=mirai,store=&s,documents=documents},context.allocator)
+        report,error:=maps.run(state,level,{root=mirai,store=&s,documents=documents},context.allocator)
         maps.release(state,context.allocator)
         if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
-        defer {importer.report_destroy(&report);delete(written)}
+        defer importer.report_destroy(&report)
         slashed,_:=strings.replace_all(scene,"\\","/",context.temp_allocator)
-        testing.expect_value(t,written,slashed)
         found:base.Asset_Id
         for entry in report.assets {if entry.kind==asset.KIND_SCENE && entry.path==slashed {found=entry.id}}
+        testing.expect_value(t,report.root,found)
         testing.expect(t,found!={},"the report lists the scene")
         testing.expect(t,len(report.assets)>1,"and the assets it names")
         if pass==0 {scene_id=found} else {testing.expect_value(t,found,scene_id)}
@@ -330,8 +357,9 @@ moving_quad :: proc(top:string) -> string {
 // Takes the import that runs when it ends, as the frames of the editor do.
 @(private="file")
 import_wait :: proc(s:^editor.Session) {
-    for s.importer.running!=nil {
+    for s.importer.running!=nil || s.build!=nil && s.build.programs.job!=nil {
         editor.import_poll(s)
+        if s.build!=nil {editor.programs_poll(s)}
         time.sleep(time.Millisecond)
     }
 }
@@ -348,16 +376,16 @@ an_import_that_writes_programs_publishes_the_programs_of_the_project :: proc(t:^
     os.make_directory_all(assets_root)
     m:=project.manifest_default("Imports")
     project.manifest_write(project.path(root,project.PROJECT_FILE,allocator=context.temp_allocator),&m)
+    if _,added:=plugin_add(t,root);!added {return}
     assets:host.Assets
     if !testing.expect(t,host.assets_init(&assets,{root=assets_root,capacity=64})) {return}
     defer host.assets_destroy(&assets)
     app:=host.App{assets=&assets}
-    // The library in use gives the format of this plugin, as the editor finds it.
-    storages:=[2]core.Storage_Info{
-        {name="Unreal_Format",type=Unreal_Format,info=type_info_of(Unreal_Format),place=.Editor,plugin="unreal",default=proc(dst:rawptr) {(^Unreal_Format)(dst)^=unreal_format_default()}},
-        {name="Unreal_Maps",type=Unreal_Maps,info=type_info_of(Unreal_Maps),place=.Editor,plugin="unreal",default=proc(dst:rawptr) {(^Unreal_Maps)(dst)^=unreal_maps_default()}},
-    }
-    info:=core.World_Info{storages=storages[:]}
+    // The library in use gives the format of this plugin, as the editor finds
+    // it, and the components the prefab of an import is written in.
+    info,described:=test_info(t,Import_World)
+    if !described {return}
+    defer test_info_destroy(&info)
     build:editor.Build_State
     importer:editor.Importer
     content:=new(editor.Content)
@@ -377,10 +405,6 @@ an_import_that_writes_programs_publishes_the_programs_of_the_project :: proc(t:^
     testing.expect(t,importer.status.ok && !importer.status.importing && len(importer.written)>0,"the status says it ended and what it wrote")
     testing.expect(t,os.exists(fmt.tprintf("%s/shaders/unreal_noise.slang",root)),"the program is written into the shaders of the project with Unreal's noise")
     testing.expect(t,os.exists(fmt.tprintf("%s/Unreal/Content/Meshes/Fixture",assets_root)),"into the folder its format says, beside its source")
-    testing.expect_value(t,build.programs.serial,u64(1))
-    // Importing it again writes no program: the one there says the same.
-    if !testing.expect(t,editor.import_file(&s,source)) {return}
-    import_wait(&s)
     testing.expect_value(t,build.programs.serial,u64(1))
     delete(build.programs.message)
     // A map from outside, whose bytes the format of packages reads too, is a

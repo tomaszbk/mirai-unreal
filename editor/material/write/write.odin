@@ -4,13 +4,10 @@ import "base:runtime"
 import "core:fmt"
 import "core:hash"
 import "core:mem"
-import "core:os"
-import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:sync"
 import "mirai:asset"
-import "mirai:project"
 import importer "mirai:cook/import"
 import "mirai:cook/textures"
 import "project:plugins/unreal/editor/kraken"
@@ -19,8 +16,6 @@ import unreal "project:plugins/unreal/editor/package"
 import texture "project:plugins/unreal/editor/texture"
 import "mirai:std/base"
 import "mirai:std/jobs"
-
-import "mirai:std/serial"
 
 // Turning translations into what the importer writes: the image of each map
 // (an Unreal texture as it is, or baked from the graph), the values of the
@@ -492,27 +487,6 @@ material_cook :: proc(b:^Builder,m:^Built_Material,built:^Built_Textures,options
         b.lib.worker=worker
         sync.cond_broadcast(&b.decoded)
     }
-}
-
-NOISE_FILE :: "unreal_noise.slang"
-NOISE :: #load("../../../shaders/unreal_noise.slang",string)
-
-// Writes a program of an import without outputs (a package alone) as
-// shaders/<name>.slang of the project at root, with Unreal's noise when it
-// includes it: the project keeps both without this plugin. Its file.
-program_write :: proc(source,root:string) -> (path:string,error:importer.Error) {
-    name:=importer.program_name(source)
-    if root=="" || name=="" {return "",importer.error_make(.Write,"a generated program is written in the shaders of a project")}
-    shaders:=project.folder_path(root,.Shaders,context.temp_allocator)
-    if os.make_directory_all(shaders)!=nil && !os.is_dir(shaders) {return "",importer.error_make(.Write,"the folder %s could not be created",shaders)}
-    files:=[2][2]string{{fmt.tprintf("%s.slang",name),source},{NOISE_FILE,NOISE}}
-    count:=2 if strings.contains(source,"#include \"" + NOISE_FILE + "\"") else 1
-    for file in files[:count] {
-        at:=project.path(shaders,file[0],allocator=context.temp_allocator)
-        if existing,read_error:=serial.file_read(at,context.temp_allocator);read_error==.None && string(existing)==file[1] {continue}
-        if serial.file_write_atomic(at,transmute([]u8)file[1])!=.None {return "",importer.error_make(.Write,"%s could not be written",at)}
-    }
-    return project.path(shaders,files[0][0],allocator=context.temp_allocator),{}
 }
 
 // Writes the program source declares with the outputs, and info names it.

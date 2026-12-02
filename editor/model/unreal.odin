@@ -476,7 +476,7 @@ slot_material :: proc(c:^Context,slot:umesh.Material_Slot) -> Slot_Material {
         made.row=grid_add(c,slot.path)
         return made
     }
-    if !material.translated_is_standard(&t) && !program_keep(c,t.program.name,t.program.source) {
+    if !material.translated_is_standard(&t) && !program_keep(c,&t) {
         importer.warn(r,"%s: material %s needs a project to write Surface program %s; it keeps its standard values",r.file_name,t.name,t.program.name)
         t.program={}
         t.info.program={}
@@ -491,11 +491,13 @@ slot_material :: proc(c:^Context,slot:umesh.Material_Slot) -> Slot_Material {
     return made
 }
 
-// Keeps the program name a material of the read draws with, of source: for
-// the level that reads the package, which writes it with its outputs, else
-// in the shaders of the project. False when it has nowhere to go.
+// Keeps the program a material of the read draws with, and names it in its
+// info: for the level that reads the package, which writes it with its
+// outputs, else with the read, which the import writes to the shaders of the
+// project. False when it has nowhere to go.
 @(private)
-program_keep :: proc(c:^Context,name,source:string) -> bool {
+program_keep :: proc(c:^Context,t:^material.Translated_Material) -> bool {
+    name,source:=t.program.name,t.program.source
     if sources:=c.program_sources;sources!=nil {
         if name in sources^ {return true}
         key,text:=strings.clone(name,sources.allocator),strings.clone(source,sources.allocator)
@@ -503,9 +505,10 @@ program_keep :: proc(c:^Context,name,source:string) -> bool {
         delete(key,sources.allocator);delete(text,sources.allocator)
         return false
     }
-    path,error:=material_write.program_write(source,c.r.options.root)
-    if error.code!=.None {return false}
-    append(&c.r.programs,importer.own(c.r,path))
+    declared:=importer.program_name(source)
+    if c.r.options.root=="" || declared=="" {return false}
+    append(&c.r.programs,importer.own(c.r,source))
+    base.text_set(t.info.program[:],declared)
     return true
 }
 
@@ -587,7 +590,7 @@ mounts_find :: proc(path:string,options:Options,p:^upackage.Package=nil,allocato
 @(private="file")
 grid_add :: proc(c:^Context,path:string) -> int {
     t:=engine_grid(path)
-    if !program_keep(c,t.program.name,t.program.source) {
+    if !program_keep(c,&t) {
         importer.warn(c.r,"%s: the grid that stands for %s needs a project to write its program in; it keeps the defaults",c.r.file_name,path)
         t.program,t.info.program={},{}
     }
