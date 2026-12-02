@@ -94,6 +94,18 @@ weighted_low :: proc(p: ^unreal.Package, list: ^unreal.Property_List, name: stri
 }
 
 @(private="file")
+weighted_range :: proc(p: ^unreal.Package, list: ^unreal.Property_List, name: string, def_low, def_high: f32) -> (low, high: f32) {
+    item := unreal.property_find(p, list, name)
+    if item == nil {return def_low, def_high}
+    st, err := unreal.property_tagged_struct(p, item, true, context.temp_allocator)
+    if err.code != .None {return def_low, def_high}
+    defer unreal.properties_destroy(&st)
+    low = prop_f32(p, &st, "Low", def_low)
+    high = prop_f32(p, &st, "High", low)
+    return low, high
+}
+
+@(private="file")
 export_class_name :: proc(p: ^unreal.Package, ref: unreal.Object_Ref) -> string {
     if ref <= 0 || int(ref) > len(p.exports) {return ""}
     cls := p.exports[int(ref) - 1].class
@@ -131,7 +143,7 @@ config_apply_export :: proc(p: ^unreal.Package, ref: unreal.Object_Ref, cfg: ^Cl
         if g, gok := prop_vec3(p, &props, "Gravity"); gok {
             cfg.gravity = cooked.unreal_position_to_mirai(g)
         }
-        cfg.anim_drive_stiffness = weighted_low(p, &props, "AnimDriveStiffness", cfg.anim_drive_stiffness)
+        cfg.anim_drive_stiffness, cfg.anim_drive_stiffness_high = weighted_range(p, &props, "AnimDriveStiffness", cfg.anim_drive_stiffness, cfg.anim_drive_stiffness_high)
         cfg.collision_thickness_m = prop_f32(p, &props, "CollisionThickness", cfg.collision_thickness_m * 100.0) * cooked.UNREAL_TO_MIRAI_SCALE
         cfg.friction = prop_f32(p, &props, "FrictionCoefficient", cfg.friction)
         if lv, lok := prop_vec3(p, &props, "LinearVelocityScale"); lok {
@@ -209,7 +221,80 @@ f32_array_read :: proc(p: ^unreal.Package, list: ^unreal.Property_List, name: st
     return out, true
 }
 
-// Reads bone-local sphere and capsule colliders from an uncooked PhysicsAsset export.
+@(private="file")
+i32_array_read :: proc(p: ^unreal.Package, list: ^unreal.Property_List, name: string, allocator: mem.Allocator) -> ([]i32, bool) {
+    prop := unreal.property_find(p, list, name)
+    if prop == nil {return nil, true}
+    view, err := unreal.property_array(p, prop)
+    if err.code != .None || int(view.count) > 65536 {return nil, false}
+    if view.count == 0 {return nil, true}
+    bytes, berr := unreal.span_bytes(p, view.data)
+    if berr.code != .None || len(bytes) != int(view.count) * 4 {return nil, false}
+    out := make([]i32, int(view.count), allocator)
+    for i in 0 ..< int(view.count) {
+        v, vok := le_i32(bytes, i * 4)
+        if !vok {return nil, false}
+        out[i] = v
+    }
+    return out, true
+}
+
+@(private="file")
+bone_data_read :: proc(
+    p: ^unreal.Package,
+    pm: ^unreal.Property_List,
+    vertex_count: int,
+    used_bone_indices: []i32,
+    reference_bone_index: int,
+    allocator: mem.Allocator,
+) -> ([]Cloth_Bone_Influence, bool) {
+    prop := unreal.property_find(p, pm, "BoneData")
+    if prop == nil {return nil, true}
+    view, verr := unreal.property_array(p, prop)
+    if verr.code != .None || view.count == 0 {return nil, verr.code == .None}
+    if int(view.count) != vertex_count {return nil, false}
+    arr, serr := unreal.array_tagged_structs(p, view, true, context.temp_allocator)
+    if serr.code != .None {return nil, false}
+    defer unreal.struct_array_destroy(&arr)
+
+    out := make([]Cloth_Bone_Influence, vertex_count, allocator)
+    for &st, vi in arr.items {
+        num_inf := clamp(int(prop_f32(p, &st, "NumInfluences", 0)), 0, 12)
+        raw_idx: [12]u16
+        raw_w: [12]f32
+        max_seen := 0
+        for &field in st.items {
+            fname := unreal.name_plain(p, field.name)
+            ai := int(field.array_index)
+            if ai < 0 || ai >= 12 {continue}
+            switch fname {
+            case "BoneIndices":
+                v, err := unreal.property_value(p, &field)
+                defer unreal.value_destroy(&v)
+                if err.code != .None {continue}
+                #partial switch v.kind {
+                case .Unsigned:
+                    if v.unsigned <= u64(max(u16)) {raw_idx[ai] = u16(v.unsigned); max_seen = max(max_seen, ai + 1)}
+                case .Signed:
+                    if v.signed >= 0 && v.signed <= i64(max(u16)) {raw_idx[ai] = u16(v.signed); max_seen = max(max_seen, ai + 1)}
+                }
+            case "BoneWeights":
+                v, err := unreal.property_value(p, &field)
+                defer unreal.value_destroy(&v)
+                if err.code != .None {continue}
+                if v.kind == .Real && finite_f32(f32(v.real)) && v.real > 0 {
+                    raw_w[ai] = f32(v.real)
+                    max_seen = max(max_seen, ai + 1)
+                }
+            }
+        }
+        cnt := num_inf if num_inf > 0 else max_seen
+        out[vi] = cloth_normalize_influences(raw_idx[:cnt], raw_w[:cnt], used_bone_indices, reference_bone_index)
+    }
+    return out, true
+}
+
+// Reads bone-local sphere and capsule (including tapered) colliders from an uncooked PhysicsAsset export.
 uncooked_physics_asset_colliders :: proc(
     p: ^unreal.Package,
     pa_export: int,
@@ -254,20 +339,23 @@ uncooked_physics_asset_colliders :: proc(
                     point_a  = c,
                     point_b  = c,
                     radius   = r,
+                    radius_b = r,
                     friction = clamp(friction, 0, 1),
                 })
             case .Capsule:
                 axis := mm.quat_rotate(shape.rotation, [3]f32{0, 0, 1})
                 pa_ue := shape.center - axis * shape.size.y
                 pb_ue := shape.center + axis * shape.size.y
-                r := shape.size.x * cooked.UNREAL_TO_MIRAI_SCALE
-                if !(r > 0) {continue}
+                ra := shape.size.x * cooked.UNREAL_TO_MIRAI_SCALE
+                rb := (shape.size.z if shape.size.z > 0 else shape.size.x) * cooked.UNREAL_TO_MIRAI_SCALE
+                if ra < 0 || rb < 0 || !(max(ra, rb) > 0) {continue}
                 append(&out, Cloth_Collider_Source{
                     bone     = strings.clone(bone, allocator),
                     kind     = .Capsule,
                     point_a  = cooked.unreal_position_to_mirai(pa_ue),
                     point_b  = cooked.unreal_position_to_mirai(pb_ue),
-                    radius   = r,
+                    radius   = ra,
+                    radius_b = rb,
                     friction = clamp(friction, 0, 1),
                 })
             }
@@ -291,6 +379,19 @@ uncooked_cloth_asset_read :: proc(
 
     src.name = strings.clone(unreal.name_plain(p, p.exports[cloth_export].object_name), allocator)
     src.config = CLOTH_CONFIG_SOURCE_DEFAULT
+    src.reference_bone_index = max(int(prop_f32(p, &props, "ReferenceBoneIndex", 0)), 0)
+
+    if ubn_prop := unreal.property_find(p, &props, "UsedBoneNames"); ubn_prop != nil {
+        if ubn_view, verr := unreal.property_array(p, ubn_prop); verr.code == .None && ubn_view.count > 0 && ubn_view.count <= 65536 {
+            if refs, nerr := unreal.array_names(p, ubn_view, context.temp_allocator); nerr.code == .None {
+                src.used_bone_names = make([]string, len(refs), allocator)
+                for nr, i in refs {src.used_bone_names[i] = strings.clone(unreal.name_plain(p, nr), allocator)}
+            }
+        }
+    }
+    if ubi, ubi_ok := i32_array_read(p, &props, "UsedBoneIndices", allocator); ubi_ok {
+        src.used_bone_indices = ubi
+    }
 
     if cfg_prop := unreal.property_find(p, &props, "ClothConfigs"); cfg_prop != nil {
         if bytes, berr := unreal.span_bytes(p, cfg_prop.data); berr.code == .None && len(bytes) >= 8 {
@@ -341,6 +442,10 @@ uncooked_cloth_asset_read :: proc(
     src.vertices = verts
     src.normals = norms
     src.indices = indices
+
+    if bd, bd_ok := bone_data_read(p, &pm, len(verts), src.used_bone_indices, src.reference_bone_index, allocator); bd_ok {
+        src.bone_data = bd
+    }
 
     if wm_prop := unreal.property_find(p, &pm, "WeightMaps"); wm_prop != nil {
         if bytes, berr := unreal.span_bytes(p, wm_prop.data); berr.code == .None && len(bytes) >= 8 {

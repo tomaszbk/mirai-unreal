@@ -133,7 +133,11 @@ j_f32_slice :: proc(v: json.Value, limit: int, scale: f32, allocator: mem.Alloca
 }
 
 // Parses a `ue5parse cloth` JSON document into a Mirai-space Cloth_Source.
-cooked_cloth_source_parse :: proc(json_text: string, allocator := context.allocator) -> (src: Cloth_Source, err: Maybe(cooked.Error)) {
+cooked_cloth_source_parse :: proc(
+    json_text: string,
+    allocator := context.allocator,
+    bone_names: []string = nil,
+) -> (src: Cloth_Source, err: Maybe(cooked.Error)) {
     if len(json_text) == 0 {return {}, cooked.Error{"cloth", "empty JSON input"}}
     root_val, perr := json.parse_string(json_text, allocator = context.temp_allocator)
     if perr != .None {return {}, cooked.Error{"cloth", "malformed JSON"}}
@@ -163,6 +167,26 @@ cooked_cloth_source_parse :: proc(json_text: string, allocator := context.alloca
 
     src.name = strings.clone(j_str(root["name"], "ClothProxy"), allocator)
     src.config = CLOTH_CONFIG_SOURCE_DEFAULT
+    if ref_b, rok := j_f32(root["reference_bone_index"], 0); rok && ref_b >= 0 {
+        src.reference_bone_index = int(ref_b)
+    }
+
+    if ubn_arr, has_ubn := j_arr(root["used_bone_names"]); has_ubn && len(ubn_arr) > 0 && len(ubn_arr) <= 65536 {
+        src.used_bone_names = make([]string, len(ubn_arr), allocator)
+        for item, i in ubn_arr {
+            src.used_bone_names[i] = strings.clone(j_str(item), allocator)
+        }
+    }
+    if ubi_arr, has_ubi := j_arr(root["used_bone_indices"]); has_ubi && len(ubi_arr) > 0 && len(ubi_arr) <= 65536 {
+        src.used_bone_indices = make([]i32, len(ubi_arr), allocator)
+        for item, i in ubi_arr {
+            if v, vok := j_f32(item, -1); vok {
+                src.used_bone_indices[i] = i32(v)
+            } else {
+                src.used_bone_indices[i] = -1
+            }
+        }
+    }
 
     mesh_obj, has_mesh := j_obj(root["mesh"])
     if !has_mesh {return {}, cooked.Error{"cloth", "missing mesh object"}}
@@ -218,6 +242,54 @@ cooked_cloth_source_parse :: proc(json_text: string, allocator := context.alloca
         }
     }
 
+    if bd_arr, has_bd := j_arr(mesh_obj["bone_data"]); has_bd && len(bd_arr) > 0 {
+        if len(bd_arr) != len(v_arr) {
+            return {}, cooked.Error{"cloth", "mesh.bone_data length differs from mesh.vertices"}
+        }
+        bone_map := src.used_bone_indices
+        if len(bone_map) == 0 && len(src.used_bone_names) > 0 && len(bone_names) > 0 {
+            resolved := make([]i32, len(src.used_bone_names), context.temp_allocator)
+            for name, k in src.used_bone_names {
+                resolved[k] = -1
+                for target, j in bone_names {
+                    if strings.equal_fold(target, name) {
+                        resolved[k] = i32(j)
+                        break
+                    }
+                }
+            }
+            bone_map = resolved
+        }
+        src.bone_data = make([]Cloth_Bone_Influence, len(bd_arr), allocator)
+        for item, i in bd_arr {
+            bo, is_obj := j_obj(item)
+            if !is_obj {
+                return {}, cooked.Error{"cloth", fmt.tprintf("invalid mesh.bone_data entry at %d", i)}
+            }
+            skel_arr, has_skel := j_arr(bo["skeleton_indices"])
+            idx_arr, has_idx := j_arr(bo["indices"])
+            w_arr, has_w := j_arr(bo["weights"])
+            if !has_w {continue}
+            use_skel := has_skel && len(skel_arr) > 0
+            src_arr := skel_arr if use_skel else idx_arr
+            if !use_skel && !has_idx {continue}
+            cnt := min(len(src_arr), len(w_arr), 16)
+            raw_idx: [16]u16
+            raw_w: [16]f32
+            for k in 0 ..< cnt {
+                bi, bi_ok := j_f32(src_arr[k], -1)
+                bw, bw_ok := j_f32(w_arr[k], -1)
+                if !bi_ok || !bw_ok || bi < 0 || bi > f32(max(u16)) || bw < 0 {
+                    return {}, cooked.Error{"cloth", fmt.tprintf("invalid skin influence at vertex %d[%d]", i, k)}
+                }
+                raw_idx[k] = u16(bi)
+                raw_w[k] = bw
+            }
+            map_slice: []i32 = nil if use_skel else bone_map
+            src.bone_data[i] = cloth_normalize_influences(raw_idx[:cnt], raw_w[:cnt], map_slice, src.reference_bone_index)
+        }
+    }
+
     if cfg_obj, has_cfg := j_obj(root["config"]); has_cfg {
         cfg := &src.config
         if v, ok0 := j_f32(cfg_obj["edge_stiffness"], cfg.edge_stiffness); ok0 {cfg.edge_stiffness = v}
@@ -234,6 +306,7 @@ cooked_cloth_source_parse :: proc(json_text: string, allocator := context.alloca
             cfg.gravity = point_to_mirai(space, g)
         }
         if v, ok0 := j_f32(cfg_obj["anim_drive_stiffness"], cfg.anim_drive_stiffness); ok0 {cfg.anim_drive_stiffness = v}
+        if v, ok0 := j_f32(cfg_obj["anim_drive_stiffness_high"], cfg.anim_drive_stiffness_high); ok0 {cfg.anim_drive_stiffness_high = v}
         if v, ok0 := j_f32(cfg_obj["collision_thickness_m"], cfg.collision_thickness_m); ok0 {cfg.collision_thickness_m = v}
         if v, ok0 := j_f32(cfg_obj["friction"], cfg.friction); ok0 {cfg.friction = v}
         if v, ok0 := j_f32(cfg_obj["inertia_scale"], cfg.inertia_scale); ok0 {cfg.inertia_scale = v}
@@ -250,7 +323,11 @@ cooked_cloth_source_parse :: proc(json_text: string, allocator := context.alloca
             kind := mcloth.Cloth_Collider_Kind.Capsule if kind_str == "capsule" else mcloth.Cloth_Collider_Kind.Sphere
             rad, rok := j_f32(co["radius"], 0)
             rad *= unit_scale
-            if !rok || !(rad > 0) {continue}
+            rad_b := rad
+            if rb_raw, rb_ok := j_f32(co["radius_b"], 0); rb_ok {
+                rad_b = rb_raw * unit_scale
+            }
+            if !rok || rad < 0 || rad_b < 0 || !(max(rad, rad_b) > 0) {continue}
             pa, pa_ok := j_vec3(co["point_a"])
             pb, pb_ok := j_vec3(co["point_b"])
             if !pa_ok || !pb_ok {
@@ -265,6 +342,7 @@ cooked_cloth_source_parse :: proc(json_text: string, allocator := context.alloca
                 point_a  = point_to_mirai(space, pa),
                 point_b  = point_to_mirai(space, pb),
                 radius   = rad,
+                radius_b = rad_b if kind == .Capsule else rad,
                 friction = clamp(fric, 0, 1),
             })
         }
@@ -282,7 +360,7 @@ cooked_cloth_translate :: proc(
     proxy_id: base.Asset_Id = {},
     allocator := context.allocator,
 ) -> (out: Cooked_Cloth_Asset, err: Maybe(cooked.Error)) {
-    src, perr := cooked_cloth_source_parse(json_text, context.temp_allocator)
+    src, perr := cooked_cloth_source_parse(json_text, context.temp_allocator, bone_names)
     if perr != nil {return {}, perr}
 
     id := proxy_id

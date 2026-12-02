@@ -316,15 +316,15 @@ mesh_add :: proc(c:^Context,name:string,source:^umesh.Static_Mesh,geometry:^umes
     built:=geometry_build(c,name,source.materials,geometry,nil) or_return
     body,error:=umesh.body_read(c.p,source.body_setup,context.temp_allocator)
     if error.code!=.None {return failure(r,error,name)}
-    if body.left_out>0 {importer.warn(r,"%s: %s has %d tapered capsules or level sets in its collision, which Mirai has no shape for; they are left out",r.file_name,name,body.left_out)}
+    if body.left_out>0 {importer.warn(r,"%s: %s has %d level sets in its collision, which Mirai has no shape for; they are left out",r.file_name,name,body.left_out)}
     built.collision=body_collision(body,r.out)
     row:=importer.mesh_add(r,built)
     append(&r.nodes,importer.Imported_Node{name=r.meshes[row].name,parent=-1,transform=mm.TRANSFORM_IDENTITY,mesh=row,visible=true})
     return true
 }
 
-// The simple collision of a mesh as colliders of the source, in Unreal's
-// space: a capsule of Unreal lies along its Z, one of Mirai along its Y. A
+// The simple collision of a mesh as colliders of the source, in source
+// space: a source capsule lies along its Z, one of Mirai along its Y. A
 // mesh that uses its triangles as simple collision gives none: its triangles
 // are what a collider of the mesh takes.
 body_collision :: proc(body:umesh.Body,allocator:=context.allocator) -> (collision:importer.Mesh_Collision) {
@@ -337,7 +337,9 @@ body_collision :: proc(body:umesh.Body,allocator:=context.allocator) -> (collisi
         switch shape.kind {
         case .Box: collider.kind=.Box
         case .Sphere: collider.kind=.Sphere
-        case .Capsule: collider.kind,collider.rotation=.Capsule,shape.rotation*UP_TO_Z
+        case .Capsule:
+            collider.kind,collider.rotation=.Capsule,shape.rotation*UP_TO_Z
+            collider.size={max(shape.size.x,shape.size.z),shape.size.y,0}
         case .Convex:
             collider.kind,collider.rotation,collider.size=.Hull,1,{}
             collider.first_point,collider.point_count=u32(len(points)),u32(len(shape.points))
