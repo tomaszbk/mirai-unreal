@@ -667,9 +667,8 @@ entity, the imported meshes and the time.
   keeps using the Unreal name.
 - **Sources.** The map is read where it is, and the packages of `/Game` it reads
   (`level_packages`: what its imports and soft references name and theirs, and the World Partition
-  packages of its actors and objects, never its build data) where its Content folder holds them.
-  They are the inputs of its package (`importer.output_input`), so a changed package makes the
-  refresh ingest the map again; nothing of them is copied into the project.
+  packages of its actors and objects, never its build data) where its Content folder holds them;
+  nothing of them is copied into the project.
 - **Files.** One import owns everything the map makes, its documents in `<map>/` under the folder
   of the project they go to (`Import_Options.documents`): the scene, and as parts named
   `<package>/<name>` (under `<package>/`) what each package the level names gives as the `model`

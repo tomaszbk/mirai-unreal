@@ -293,19 +293,17 @@ level_import :: proc(path:string,options:importer.Import_Options,translators:[]T
         return {},importer.error_make(.Unsupported,"%s: %v at 0x%x: %s",path,document_error.code,document_error.offset,document_error.field,allocator=caller)
     }
     defer level.document_destroy(&d)
-    inputs,inputs_error:=level_packages(absolute,mounts,scratch)
-    if inputs_error.code!=.None {return {},importer.error_make(inputs_error.code,"%s",inputs_error.message,allocator=caller)}
     base.profile_end(open_zone)
     context.temp_allocator=caller
-    report,error=document_import(&d,path,u64(len(bytes)),base.hash64(bytes),options,translators,reads,inputs,allocator)
+    report,error=document_import(&d,path,u64(len(bytes)),base.hash64(bytes),options,translators,reads,allocator)
     if error.code==.None {report.seconds=time.duration_seconds(time.tick_since(started))}
     return
 }
 
 // The scene of a level read already, as level_import writes it: source is
 // the map it names, of size and hash, whose packages d reads through the
-// mounts of its library; inputs, the files of those packages.
-document_import :: proc(d:^level.Document,source:string,size,hash:u64,options:importer.Import_Options,translators:[]Translator={},reads:[]material.Texture_Read={},inputs:[]string={},allocator:=context.allocator) -> (report:Level_Report,error:importer.Error) {
+// mounts of its library.
+document_import :: proc(d:^level.Document,source:string,size,hash:u64,options:importer.Import_Options,translators:[]Translator={},reads:[]material.Texture_Read={},allocator:=context.allocator) -> (report:Level_Report,error:importer.Error) {
     caller:=context.temp_allocator
     arena:mem.Dynamic_Arena
     mem.dynamic_arena_init(&arena,allocator,allocator,block_size=1<<20,out_band_size=1<<20)
@@ -376,7 +374,6 @@ document_import :: proc(d:^level.Document,source:string,size,hash:u64,options:im
     if begin_error:=importer.outputs_begin(&c.outputs,source,asset.safe_name(stem),size,hash,importer.import_version(LEVEL_VERSION),c.options,allocator);begin_error.code!=.None {
         return {},fail(caller,begin_error.code,"%s",begin_error.message)
     }
-    for file in inputs {importer.output_input(&c.outputs,file)}
     scene_id,scene_path:=importer.output_root(&c.outputs,asset.KIND_SCENE,stem,".scene")
     base.profile_end(outputs_zone)
     c.writers=virtual_texture_writers(&c)
