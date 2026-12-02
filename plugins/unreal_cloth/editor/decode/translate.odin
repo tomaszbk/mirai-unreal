@@ -1,6 +1,5 @@
 package unreal_cloth_decode
 
-import "base:intrinsics"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
@@ -22,12 +21,12 @@ CLOTH_PROXY_MAX_VERTICES :: 1 << 18
 CLOTH_PROXY_MAX_INDICES :: 1 << 20
 CLOTH_MAX_BONE_INFLUENCES :: len(asset.Skin_Vertex{}.weights)
 
-// Reference cloth surface density (200 gsm cotton/wool) and 60 Hz calibration
-// rate used when converting per-frame PBD stiffness/damping into SI XPBD
-// compliance (m/N) and continuous exponential rates (1/s).
-CLOTH_REF_AREA_DENSITY_KG_M2 :: f32(0.2)
+// Reference cloth surface density (matches Mirai Cloth default, kg/m^2) and 60 Hz
+// calibration rate used when converting per-frame PBD stiffness/damping into SI
+// XPBD stretch (m/N) / dihedral bend (1/(N m)) compliance and exponential rates (1/s).
+CLOTH_REF_AREA_DENSITY_KG_M2 :: mcloth.CLOTH_DEFAULT.density
 CLOTH_REF_FRAME_HZ :: f32(60.0)
-CLOTH_DEFAULT_PARTICLE_MASS_KG :: f32(0.01)
+CLOTH_DEFAULT_VERTEX_AREA_M2 :: f32(0.0025)
 
 // Up to 8 normalized skeleton skinning influences for one proxy vertex.
 Cloth_Bone_Influence :: struct {
@@ -474,12 +473,11 @@ cloth_proxy_mesh_bytes :: proc(
     return bytes, scales.max_distance_m, .None
 }
 
-// Average area-weighted particle mass (kg) of the cloth proxy at reference
-// fabric density CLOTH_REF_AREA_DENSITY_KG_M2.
+// Average per-vertex Voronoi area (m^2) of the cloth proxy.
 @(private)
-cloth_average_particle_mass :: proc(src: ^Cloth_Source) -> f32 {
+cloth_average_vertex_area :: proc(src: ^Cloth_Source) -> f32 {
     if src == nil || len(src.vertices) == 0 || len(src.indices) < 3 {
-        return CLOTH_DEFAULT_PARTICLE_MASS_KG
+        return CLOTH_DEFAULT_VERTEX_AREA_M2
     }
     area: f64
     nv := len(src.vertices)
@@ -490,9 +488,8 @@ cloth_average_particle_mass :: proc(src: ^Cloth_Source) -> f32 {
         a := 0.5 * f64(linalg.length(c))
         if !math.is_nan(a) && !math.is_inf(a) {area += a}
     }
-    if !(area > 1e-6) {return CLOTH_DEFAULT_PARTICLE_MASS_KG}
-    mass := f32(area * f64(CLOTH_REF_AREA_DENSITY_KG_M2) / f64(nv))
-    return clamp(mass, f32(1e-4), f32(1.0))
+    if !(area > 1e-6) {return CLOTH_DEFAULT_VERTEX_AREA_M2}
+    return clamp(f32(area / f64(nv)), f32(1e-5), f32(1.0))
 }
 
 // Converts a per-60Hz-frame fractional attenuation/blend d in [0..1) into the
@@ -504,22 +501,47 @@ cloth_frame_fraction_to_rate :: proc "contextless" (fraction: f32) -> f32 {
     return f32(-f64(CLOTH_REF_FRAME_HZ) * math.ln(1.0 - d))
 }
 
-// Converts a dimensionless PBD stiffness k in [0..1] into physical XPBD
-// compliance alpha (m/N = s^2/kg) for a constraint between two particles of
-// average mass m0 (w_sum = 2 / m0) at substep sub_dt (s):
-//   k = w_sum / (w_sum + alpha / sub_dt^2)  =>  alpha = ((1 - k) / k) * (2 / m0) * sub_dt^2.
-cloth_pbd_stiffness_to_compliance :: proc "contextless" (
+// Converts a dimensionless PBD stretch stiffness k in [0..1] into Mirai XPBD
+// stretch compliance (m/N = s^2/kg) for average vertex area A_v (m^2), surface
+// density rho (kg/m^2), and substep sub_dt (s). With Mirai's geometry scale
+// L^2 / edge_area ~= 2 / sqrt(3), solving k = w_sum / (w_sum + alpha * scale):
+//   compliance = ((1 - k) / k) * (2 / (rho * A_v)) * (sqrt(3) / 2) * sub_dt^2.
+cloth_pbd_stretch_to_compliance :: proc "contextless" (
     stiffness: f32,
-    avg_mass_kg: f32,
+    avg_area_m2: f32,
+    density_kg_m2: f32,
     sub_dt: f32,
     max_compliance: f32,
 ) -> f32 {
     if !finite_f32(stiffness) || !(stiffness > 0) {return max_compliance}
     k := clamp(f64(stiffness), 0.0, 1.0)
     if k >= 1.0 {return 0}
-    m0 := max(f64(avg_mass_kg), 1e-4)
+    m0 := max(f64(density_kg_m2) * f64(avg_area_m2), 1e-5)
     dt := max(f64(sub_dt), 1e-5)
-    alpha := ((1.0 - k) / k) * (2.0 / m0) * dt * dt
+    alpha := ((1.0 - k) / k) * (math.SQRT_THREE / m0) * dt * dt
+    return f32(clamp(alpha, 0.0, f64(max_compliance)))
+}
+
+// Converts a dimensionless PBD bending stiffness k in [0..1] into Mirai XPBD
+// dihedral plate compliance (1/(N m) = s^2/(kg m^2)) for average vertex area
+// A_v (m^2), surface density rho (kg/m^2), and substep sub_dt (s).
+// For an equilateral triangle pair of edge L (edge_area = sqrt(3)/2 * L^2 ~= A_v),
+// sum w_i |grad_i|^2 ~= (1 / m0) * (10 / (3 * L^2)) and scale = edge_area / L^2:
+//   compliance = ((1 - k) / k) * (10 / (3 * rho * A_v^2)) * sub_dt^2.
+cloth_pbd_bend_to_compliance :: proc "contextless" (
+    stiffness: f32,
+    avg_area_m2: f32,
+    density_kg_m2: f32,
+    sub_dt: f32,
+    max_compliance: f32,
+) -> f32 {
+    if !finite_f32(stiffness) || !(stiffness > 0) {return max_compliance}
+    k := clamp(f64(stiffness), 0.0, 1.0)
+    if k >= 1.0 {return 0}
+    a := max(f64(avg_area_m2), 1e-5)
+    rho := max(f64(density_kg_m2), 0.01)
+    dt := max(f64(sub_dt), 1e-5)
+    alpha := ((1.0 - k) / k) * (10.0 / (3.0 * rho * a * a)) * dt * dt
     return f32(clamp(alpha, 0.0, f64(max_compliance)))
 }
 
@@ -531,8 +553,8 @@ cloth_component_from_source :: proc(src: ^Cloth_Source, proxy_id: base.Asset_Id)
     if src == nil {return out}
 
     scales := cloth_source_map_scales(src)
-    // Channel R carries MaxDistance / max_distance_m (0 = pinned, 1..255 = free).
-    out.weight_mode = .Vertex_Color_R if len(src.max_distance_m) == len(src.vertices) && len(src.vertices) > 0 else .Auto_Top
+    // Channels RGBA carry MaxDistance, BackstopDistance, BackstopRadius, and AnimDrive.
+    out.weight_mode = .Vertex_Colors if len(src.max_distance_m) == len(src.vertices) && len(src.vertices) > 0 else .Auto_Top
     out.max_distance = max(scales.max_distance_m, 0)
     // Channels G and B carry per-vertex normalized backstop distance and radius;
     // component fields hold the exact per-channel maximum scales (metres), never averages.
@@ -544,12 +566,13 @@ cloth_component_from_source :: proc(src: ^Cloth_Source, proxy_id: base.Asset_Id)
         out.substeps = u8(clamp(cfg.subdivision_count, 1, 16))
     }
 
-    // Physical XPBD compliance (m/N = s^2/kg) matched to PBD stiffness [0..1]
-    // using the proxy mesh's area-weighted average particle mass and substep dt.
-    avg_mass_kg := cloth_average_particle_mass(src)
+    // Physical XPBD compliance matched to PBD stiffness [0..1] using the proxy
+    // mesh's average vertex area, density, and substep dt:
+    // stretch in m/N, dihedral bend in 1/(N m).
+    avg_area_m2 := cloth_average_vertex_area(src)
     sub_dt := f32(1.0) / (CLOTH_REF_FRAME_HZ * f32(max(out.substeps, 1)))
-    out.stretch_compliance = cloth_pbd_stiffness_to_compliance(cfg.edge_stiffness, avg_mass_kg, sub_dt, 1.0)
-    out.bend_compliance = cloth_pbd_stiffness_to_compliance(cfg.bend_stiffness, avg_mass_kg, sub_dt, 10.0)
+    out.stretch_compliance = cloth_pbd_stretch_to_compliance(cfg.edge_stiffness, avg_area_m2, out.density, sub_dt, 1.0)
+    out.bend_compliance = cloth_pbd_bend_to_compliance(cfg.bend_stiffness, avg_area_m2, out.density, sub_dt, 100000.0)
 
     // Dimensionless geodesic tether length multiplier (0 disables tethers).
     out.tether_scale = clamp(cfg.tether_scale, 0.5, 2.0) if (finite_f32(cfg.tether_stiffness) && cfg.tether_stiffness > 0 && finite_f32(cfg.tether_scale) && cfg.tether_scale > 0) else 0
@@ -562,10 +585,10 @@ cloth_component_from_source :: proc(src: ^Cloth_Source, proxy_id: base.Asset_Id)
     // Dimensionless aerodynamic drag (Cd) and lift (Cl) coefficients for
     // quadratic aerodynamics F = 0.5 * rho_air * area * C * |V_rel|^2.
     if finite_f32(cfg.drag) {
-        out.wind_drag = clamp(cfg.drag, 0.0, 10.0)
+        out.drag = clamp(cfg.drag, 0.0, 10.0)
     }
     if finite_f32(cfg.lift) {
-        out.wind_lift = clamp(cfg.lift, 0.0, 10.0)
+        out.lift = clamp(cfg.lift, 0.0, 10.0)
     }
 
     // Dimensionless gravity scale relative to standard gravity (-9.80665 m/s^2).
@@ -706,9 +729,7 @@ cloth_colliders_from_source :: proc(
             bone     = joint,
             kind     = c.kind,
             friction = clamp(c.friction, 0, 1),
-        }
-        when intrinsics.type_has_field(mcloth.Cloth_Collider, "radius_b") {
-            item.radius_b = rb
+            radius_b = rb,
         }
         append(&cands, Candidate{
             item          = item,

@@ -118,7 +118,7 @@ cooked_cloth_emits_skinned_proxy_4ch_rgba_physical_config_and_tapered_colliders 
 
     testing.expect_value(t, res.proxy_id, proxy_id)
     testing.expect_value(t, res.cloth.proxy, proxy_id)
-    testing.expect_value(t, res.cloth.weight_mode, mcloth.Cloth_Weight_Mode.Vertex_Color_R)
+    testing.expect_value(t, res.cloth.weight_mode, mcloth.Cloth_Weight_Mode.Vertex_Colors)
     testing.expectf(t, abs(res.cloth.max_distance - 1.0) < 1e-5, "max_distance %v", res.cloth.max_distance)
     testing.expect_value(t, res.cloth.substeps, u8(6))
 
@@ -127,13 +127,13 @@ cooked_cloth_emits_skinned_proxy_4ch_rgba_physical_config_and_tapered_colliders 
     want_damp := f32(-60.0 * (math.ln(f64(0.98)) + math.ln(f64(0.92))))
     testing.expectf(t, abs(res.cloth.damping - want_damp) < 1e-3, "damping %v vs %v", res.cloth.damping, want_damp)
     // - quadratic aerodynamics dimensionless Cd / Cl
-    testing.expectf(t, abs(res.cloth.wind_drag - 2.4) < 1e-4, "wind_drag Cd %v", res.cloth.wind_drag)
-    testing.expectf(t, abs(res.cloth.wind_lift - 0.5) < 1e-4, "wind_lift Cl %v", res.cloth.wind_lift)
-    // - XPBD compliance: edge_stiffness=1.0 -> 0.0; bend_stiffness=0.9 -> ((1-k)/k)*(2/m0)*sub_dt^2
-    //   area = 0.5 m^2, nv = 4 => m0 = 0.2 * 0.5 / 4 = 0.025 kg; sub_dt = 1/(60*6) = 1/360 s
-    want_bend := f32(((1.0 - 0.9) / 0.9) * (2.0 / 0.025) * (1.0 / (360.0 * 360.0)))
+    testing.expectf(t, abs(res.cloth.drag - 2.4) < 1e-4, "drag Cd %v", res.cloth.drag)
+    testing.expectf(t, abs(res.cloth.lift - 0.5) < 1e-4, "lift Cl %v", res.cloth.lift)
+    // - XPBD compliance: edge_stiffness=1.0 -> 0.0; bend_stiffness=0.9 -> ((1-k)/k)*(10/(3*rho*A^2))*sub_dt^2
+    //   area = 0.5 m^2, nv = 4 => A = 0.125 m^2, rho = CLOTH_DEFAULT.density (0.35), sub_dt = 1/360 s
+    want_bend := f32(((1.0 - 0.9) / 0.9) * (10.0 / (3.0 * f64(mcloth.CLOTH_DEFAULT.density) * 0.125 * 0.125)) * (1.0 / (360.0 * 360.0)))
     testing.expectf(t, abs(res.cloth.stretch_compliance) < 1e-7, "stretch_compliance %v", res.cloth.stretch_compliance)
-    testing.expectf(t, abs(res.cloth.bend_compliance - want_bend) < 1e-6, "bend_compliance %v vs %v", res.cloth.bend_compliance, want_bend)
+    testing.expectf(t, abs(res.cloth.bend_compliance - want_bend) < 1e-5, "bend_compliance %v vs %v", res.cloth.bend_compliance, want_bend)
     // - anim_drive = -60 * ln(1 - 0.2)
     want_drive := f32(-60.0 * math.ln(f64(0.8)))
     testing.expectf(t, abs(res.cloth.anim_drive - want_drive) < 1e-3, "anim_drive %v vs %v", res.cloth.anim_drive, want_drive)
@@ -149,6 +149,7 @@ cooked_cloth_emits_skinned_proxy_4ch_rgba_physical_config_and_tapered_colliders 
     testing.expect_value(t, res.colliders.items[0].bone, i32(1))
     testing.expect_value(t, res.colliders.items[0].kind, mcloth.Cloth_Collider_Kind.Capsule)
     testing.expectf(t, abs(res.colliders.items[0].radius - 0.10) < 1e-5, "capsule radius %v", res.colliders.items[0].radius)
+    testing.expectf(t, abs(res.colliders.items[0].radius_b - 0.16) < 1e-5, "capsule radius_b %v", res.colliders.items[0].radius_b)
     testing.expect_value(t, res.colliders.items[1].bone, i32(2))
     testing.expect_value(t, res.colliders.items[1].kind, mcloth.Cloth_Collider_Kind.Sphere)
 
@@ -220,18 +221,23 @@ cooked_cloth_emits_skinned_proxy_4ch_rgba_physical_config_and_tapered_colliders 
     cols := make([]u32, len(verts), context.temp_allocator)
     for v, i in verts {pos[i] = v.position; cols[i] = v.color}
 
-    weights, wok := mcloth.cloth_compute_weights(pos, cols, res.cloth.weight_mode, res.cloth.pin_axis, res.cloth.pin_band, context.temp_allocator)
-    if !testing.expect(t, wok, "cloth_compute_weights succeeds on proxy .mesh") {return}
-    topo, tok := mcloth.cloth_build_topology(pos, indices[:], weights, res.cloth.max_distance, res.cloth.tether_scale, context.temp_allocator)
+    maps, wok := mcloth.cloth_compute_maps(pos, cols, res.cloth.weight_mode, res.cloth.pin_axis, res.cloth.pin_band, context.temp_allocator)
+    if !testing.expect(t, wok, "cloth_compute_maps succeeds on proxy .mesh") {return}
+    topo, tok := mcloth.cloth_build_topology(mcloth.Cloth_Sim_Mesh{
+        positions = pos,
+        indices   = indices[:],
+        maps      = maps,
+        skin      = view.skin,
+    }, context.temp_allocator)
     if !testing.expect(t, tok, "cloth_build_topology succeeds on proxy .mesh") {return}
     defer mcloth.cloth_topology_destroy(&topo)
     testing.expect_value(t, topo.pinned_count, u32(2))
     testing.expect_value(t, topo.free_count, u32(2))
 
     render_pos := [][3]f32{{0.1, 0.8, 0.01}, {0.4, 0.2, -0.01}}
-    ptris, pbinds, bok := mcloth.cloth_bind_proxy(topo.particles, topo.vertex_to_particle, indices[:], render_pos, context.temp_allocator)
+    pbinds, bok := mcloth.cloth_bind_proxy(&topo, render_pos, res.cloth.bind_distance, context.temp_allocator)
     if !testing.expect(t, bok, "cloth_bind_proxy binds render vertices to proxy .mesh") {return}
-    testing.expect_value(t, len(ptris), 2)
+    testing.expect_value(t, len(topo.tris), 2)
     testing.expect_value(t, len(pbinds), len(render_pos))
 }
 
