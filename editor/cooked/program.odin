@@ -840,6 +840,7 @@ struct Dx_Env {
     float particle_random;
     float particle_radius;
     float sky;             // the even light of the sky, a share of white: 1, or 0 to see what the surface shows unlit
+    float4 cpd[2];         // Unreal CustomPrimitiveData[0..1] (primitive rows 35..36)
     bool discarded;
     D vin[DX_VERTEX_INPUTS];
     D pin[DX_PIXEL_INPUTS];
@@ -895,6 +896,8 @@ void dx_env_fill(inout Dx_Env e, Mirai_Surface_Context ctx) {
     e.particle_random = ctx.particle_random;
     e.particle_radius = ctx.particle_radius * 100.0;
     e.sky = 1.0;
+    e.cpd[0] = float4(0.0);
+    e.cpd[1] = float4(0.0);
     e.discarded = false;
     for (int i = 0; i < DX_VERTEX_INPUTS; i++) e.vin[i] = d_c(0.0);
     for (int i = 0; i < DX_PIXEL_INPUTS; i++) e.pin[i] = d_c(0.0);
@@ -929,7 +932,9 @@ float4 dx_primitive(inout Dx_Env e, int row) {
     case 25: case 27: return float4(e.high, row == 27 ? extent.z : 0.0);                // local bounds high, ObjectBoundsZ
     case 28: return float4(0.5 * (e.low + e.high), 0.0);                                // InstanceLocalBoundsCenter
     case 29: return float4(0.5 * (e.high - e.low), 0.0);                                // InstanceLocalBoundsExtent
-    default: return float4(0.0);                                                        // flags, ids and the custom data: none
+    case 35: return e.cpd[0];                                                           // CustomPrimitiveData[0]
+    case 36: return e.cpd[1];                                                           // CustomPrimitiveData[1]
+    default: return float4(0.0);                                                        // flags, ids and remaining custom data: none
     }
 }
 
@@ -1049,6 +1054,15 @@ cooked_shader_program :: proc(description,pixel,vertex:string,allocator:=context
     if len(slots)>PROGRAM_MAX_FIELDS {
         return {},Error{"program",fmt.tprintf("its shaders sample %d textures of the material: more than a program's parameters hold (%d fields)",len(slots),PROGRAM_MAX_FIELDS)}
     }
+    reads_primitive:=false
+    for stage in stages {
+        for b in stage.binds {
+            if b.kind=="Raw_Buffer"&&b.buffer=="Scene"&&b.resource==SCENE_PRIMITIVE_DATA {reads_primitive=true}
+        }
+    }
+    param_fields:=len(slots)+(written ? 0 : len(registers))
+    param_bytes:=(len(slots)*4+15)/16*16+(written ? 0 : len(registers))*16
+    has_cpd:=reads_primitive && param_fields+2<=PROGRAM_MAX_FIELDS && param_bytes+32<=PROGRAM_MAX_BYTES
     register_value :: proc(ub:json.Array,r:int) -> (value:[4]f32) {
         if r<len(ub) {
             row,_:=json_arr(ub[r])
@@ -1084,6 +1098,10 @@ cooked_shader_program :: proc(description,pixel,vertex:string,allocator:=context
     if !written {
         for r in registers {fmt.sbprintfln(&w,"//! parameter m%d {{\"default\":[0.0,0.0,0.0,0.0],\"min\":-1000000.0,\"max\":1000000.0}}",r)}
     }
+    if has_cpd {
+        strings.write_string(&w,"//! parameter cpd0 {\"default\":[0.0,0.0,0.0,0.0],\"min\":-1000000.0,\"max\":1000000.0}\n")
+        strings.write_string(&w,"//! parameter cpd1 {\"default\":[0.0,0.0,0.0,0.0],\"min\":-1000000.0,\"max\":1000000.0}\n")
+    }
     strings.write_string(&w,"// The compiled shaders of an Unreal material as one surface program: generated, not written.\n")
     fmt.sbprintfln(&w,"namespace %s {{",name)
     strings.write_string(&w,"struct Parameters {\n")
@@ -1091,7 +1109,10 @@ cooked_shader_program :: proc(description,pixel,vertex:string,allocator:=context
     if !written {
         for r in registers {fmt.sbprintfln(&w,"    float4 m%d;",r)}
     }
-    if len(slots)+(written ? 0 : len(registers))==0 {strings.write_string(&w,"    float unused;\n")}
+    if has_cpd {
+        strings.write_string(&w,"    float4 cpd0;\n    float4 cpd1;\n")
+    }
+    if param_fields==0&&!has_cpd {strings.write_string(&w,"    float unused;\n")}
     strings.write_string(&w,"};\n")
     if written {
         for r in registers {
@@ -1119,6 +1140,9 @@ cooked_shader_program :: proc(description,pixel,vertex:string,allocator:=context
 
     // What the mesh gives each stage, by semantic.
     strings.write_string(&w,"Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {\n    Dx_Env e;\n    e.p = p;\n    dx_env_fill(e, ctx);\n")
+    if has_cpd {
+        strings.write_string(&w,"    e.cpd[0] = p.cpd0;\n    e.cpd[1] = p.cpd1;\n")
+    }
     set :: proc(w:^strings.Builder,array:string,at:int,value:string) {
         fmt.sbprintfln(w,"    e.%s[%d] = %s;",array,at,value)
     }
