@@ -459,7 +459,11 @@ mesh_import :: proc(c:^Context,path:string) -> (m:Mesh_Import,ok:bool) {
     if row<0 && len(model.meshes)==1 {row=0}
     // The model is the outputs' once written.
     slots:[]importer.Imported_Slot
-    if row>=0 {slots=slice.clone(model.meshes[row].slots,context.temp_allocator)}
+    skeleton:=-1
+    if row>=0 {
+        slots=slice.clone(model.meshes[row].slots,context.temp_allocator)
+        skeleton=model.meshes[row].skeleton
+    }
     report:importer.Import_Report
     if error.code==.None {
         import_zone:=importer.zone_begin(c.options,"level.mesh_import")
@@ -477,8 +481,7 @@ mesh_import :: proc(c:^Context,path:string) -> (m:Mesh_Import,ok:bool) {
     }
     m.id=report.mesh_ids[row]
     if len(report.skeleton_ids)>0 {
-        skel_idx:=model.meshes[row].skeleton
-        if skel_idx>=0 && skel_idx<len(report.skeleton_ids) {m.skeleton=report.skeleton_ids[skel_idx]} else {m.skeleton=report.skeleton_ids[0]}
+        if skeleton>=0 && skeleton<len(report.skeleton_ids) {m.skeleton=report.skeleton_ids[skeleton]} else {m.skeleton=report.skeleton_ids[0]}
     }
     m.slot_ids=make([]u32,len(slots),context.temp_allocator)
     m.slot_materials=make([]base.Asset_Id,len(slots),context.temp_allocator)

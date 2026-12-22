@@ -270,7 +270,6 @@ build_cooked_emitter :: proc(
     base_info.duration=COOKED_CYCLE_SECONDS
     base_info.rate=0
     base_info.soft=0
-    base_info.lit=false
     base_info.size_over_life=effect.PARTICLE_CURVE_ONE
     base_info.color_over_life={colors={{1,1,1,1},{1,1,1,1},{},{},{},{},{},{}},times={0,1,1,1,1,1,1,1}}
     base_info.max_particles=out.gpu ? COOKED_PARTICLES_GPU : COOKED_PARTICLES_CPU

@@ -4,7 +4,6 @@ import "core:strings"
 import "core:testing"
 import material "project:plugins/unreal/editor/material"
 import fx "project:plugins/unreal/editor/material/fixture"
-import fluids "project:plugins/fluids/runtime"
 
 // An output material of FluidNinja samples VelocityDensityBuffer, which its
 // Blueprints fill as the game runs: with the reads of the plugin its program
@@ -41,6 +40,6 @@ fluidninja_output_materials_read_the_fluid :: proc(t:^testing.T) {
     source:=translated.program.source
     // Turned to the axes of Unreal, along which FluidNinja lays its simulation.
     testing.expect(t,strings.contains(source,"#include \"fluid_ninja.slang\""),source)
-    testing.expect(t,strings.contains(source,"fluid_ninja_buffer(\"" + fluids.GRID + "\","),source)
+    testing.expect(t,strings.contains(source,`fluid_ninja_buffer("fluid",`),source)
     testing.expect_value(t,len(translated.program.parameters),0)
 }

@@ -176,7 +176,8 @@ and the one along its up, both as the import turns Unreal's: X is -Z and Y, Y is
 and X. It collides where its `BodyInstance` does, as above but with `NoCollision` when it stores
 none (the profile of a spline mesh), with an `External` collider: the child of the `Bend`
 collides with the collision of its mesh bent. Without the bridge a spline mesh is left out with a
-warning that names `shapes`, never drawn straight.
+warning that names `shapes`. Mirrored scales reverse the winding of the shared mesh, so the
+bridge reports them and leaves that mesh straight.
 
 ## Fog (`unreal_fog`)
 
@@ -343,11 +344,11 @@ which uses `shaders/unreal_noise.slang`.
 
 ## Fluids (`unreal_fluids`)
 
-It bridges `unreal` with the `fluids` plugin of the catalog, which the project installs apart
-(`project:plugins/fluids`). It translates no actors: its provider gives only `reads`. FluidNinja's
+The bridge uses the world texture API of `vfx`. The project supplies the simulation and exposes
+layer 0 as a world texture named `fluid`. The provider supplies only material reads. FluidNinja's
 output materials (`M_NinjaOutput_*` and their instances) are imported as programs that read the
 fluid: the `VelocityDensityBuffer` that their Blueprints give them at runtime is layer 0 of the
-`fluids.GRID` grid read by UV (`fluids_unreal_default`). FluidNinja lays out its simulation along
+`fluid` grid read by UV (`fluids_unreal_default`). FluidNinja lays out its simulation along
 Unreal's X and Y: `fluid_ninja_buffer` (the bridge's `shaders/fluid_ninja.slang`) reads the rotated
 texture, u along Mirai's -z and v along its x, and gives the velocity in u and v. With
 `ForceLocalSpace` at 0 the material computes its UV from `TraceMeshPosDouble` and `TraceMeshSize`,
