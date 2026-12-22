@@ -21,9 +21,6 @@ import mm "mirai:std/math"
 @(private)
 animation_add :: proc(c:^Context,name:string,a:^umesh.Animation) -> bool {
     r:=c.r
-    if a.additive!=.None {
-        return importer.fail(r,.Unsupported,"%s: %s is additive in Unreal (%v over %v): Mirai's additive layers turn a bone after the pose below them and add to its scale, Unreal's turn it before and multiply it, so they have no equivalent; set its Additive Anim Type to No additive in Unreal and save it to import its pose",r.file_name,name,a.additive,a.additive_base)
-    }
     if !(a.rate>0) {
         return importer.fail(r,.Unsupported,"%s: %s plays at a rate scale of %g in Unreal; Mirai plays a clip forwards from its keys: give it a positive rate scale",r.file_name,name,a.rate)
     }
@@ -139,8 +136,28 @@ animation_add :: proc(c:^Context,name:string,a:^umesh.Animation) -> bool {
         clip.root.translation,clip.root.rotation=true,true
         if a.root_lock!=.Ref_Pose {importer.warn(r,"%s: %s locks its root at %v in Unreal; Mirai holds a root in place at its pose at rest",r.file_name,name,a.root_lock)}
     }
+    if a.additive!=.None {additive_told(r,name,a)}
     append(&r.animations,clip)
     return true
+}
+
+// The asset keeps the whole pose of an additive animation and Unreal takes the base away when it
+// compresses it, as an additive layer of Mirai does when it plays. So the clip is that pose, and this
+// says the layer that gives the same.
+@(private="file")
+additive_told :: proc(r:^importer.Reader,name:string,a:^umesh.Animation) {
+    base:string
+    switch a.additive_base {
+    case .None,.Ref_Pose: base="the pose of its skeleton at rest"
+    case .Anim_Scaled: base=fmt.tprintf("%s, played over the same length",a.reference)
+    case .Anim_Frame: base=fmt.tprintf("frame %d of %s",a.reference_frame,a.reference)
+    case .Local_Anim_Frame: base=fmt.tprintf("its own frame %d",a.reference_frame)
+    }
+    if a.additive==.Mesh_Space {
+        importer.warn(r,"%s: %s is additive in Unreal: it is imported as its whole pose; play it in an additive layer with mesh_space whose reference is %s",r.file_name,name,base)
+    } else {
+        importer.warn(r,"%s: %s is additive in Unreal: it is imported as its whole pose; play it in an additive layer whose reference is %s. Over a pose far from that one the turns differ: Unreal turns a bone before the pose below and Mirai after it",r.file_name,name,base)
+    }
 }
 
 // The keys of a bone property: one for a track that never changes, else one

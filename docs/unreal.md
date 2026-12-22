@@ -308,8 +308,10 @@ arrives with its cause and offset.
     rejected.
   - With root motion or `bForceRootLock`, the root bone is the clip's root; a `RootMotionRootLock`
     that is not the reference pose is a warning, because Mirai leaves the root at rest.
-  - An additive animation is rejected with the reason; notifies are Unreal
-    logic: a warning.
+  - An additive animation is its whole pose, which is what the asset keeps, and a warning names the
+    additive layer that plays it: its reference (the rest pose, another clip or a frame) and
+    `mesh_space`. In local space Unreal turns a bone before the pose below and Mirai after it, so far
+    from the reference they differ. Notifies are Unreal logic: a warning.
 - **Collision.** The `BodySetup`'s `AggGeom` (`umesh.body_read`) are the mesh's colliders: boxes,
   spheres and capsules as they are and each convex as a hull of its points; tapered capsules and
   level sets are a warning. With `CTF_UseComplexAsSimple` there are no source colliders: an `Auto`
