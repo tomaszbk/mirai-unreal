@@ -952,7 +952,7 @@ transform_vector :: proc(e:^Evaluator,o:Object,scope:i32) -> Value {
     source:=prop_enum(o,"TransformSourceType",TRANSFORM_SOURCES,TANGENT)
     target:=prop_enum(o,"TransformType",TRANSFORM_TARGETS,WORLD)
     v,connected:=pin(e,o,"Input",scope)
-    if !connected {v=constant(g,{},3)}
+    if !connected {return untranslated(e,o,"missing vector input")}
     if v==NONE {return NO_VALUE}
     // A scalar in tangent space is a height along the normal.
     if source==TANGENT && width_of(g,v)==1 {v=append_values(g,constant(g,{},2),v)}
@@ -989,29 +989,38 @@ transform_vector :: proc(e:^Evaluator,o:Object,scope:i32) -> Value {
 
 // EMaterialPositionTransformSource as a saved name gives it.
 @(private)
-POSITION_SPACES :: []string{"TRANSFORMPOSSOURCE_Local","TRANSFORMPOSSOURCE_World","TRANSFORMPOSSOURCE_Instance","TRANSFORMPOSSOURCE_PeriodicWorld",
-    "TRANSFORMPOSSOURCE_TranslatedWorld","TRANSFORMPOSSOURCE_View","TRANSFORMPOSSOURCE_Camera","TRANSFORMPOSSOURCE_Particle",
-    "TRANSFORMPOSSOURCE_FirstPersonTranslatedWorld"}
+POSITION_SPACES :: []string{
+    "TRANSFORMPOSSOURCE_Local","TRANSFORMPOSSOURCE_World","TRANSFORMPOSSOURCE_PeriodicWorld",
+    "TRANSFORMPOSSOURCE_TranslatedWorld","TRANSFORMPOSSOURCE_FirstPersonTranslatedWorld",
+    "TRANSFORMPOSSOURCE_View","TRANSFORMPOSSOURCE_Camera","TRANSFORMPOSSOURCE_Particle",
+    "TRANSFORMPOSSOURCE_Instance",
+}
 
-// A position from one space to another (TransformPosition): between the
-// object and the world.
 @(private)
 transform_position :: proc(e:^Evaluator,o:Object,scope:i32) -> Value {
     g:=e.g
-    LOCAL,WORLD,INSTANCE :: 0,1,2
+    LOCAL,WORLD,TRANSLATED,INSTANCE :: 0,1,3,8
     source:=prop_enum(o,"TransformSourceType",POSITION_SPACES,LOCAL)
     target:=prop_enum(o,"TransformType",POSITION_SPACES,LOCAL)
     v,connected:=pin(e,o,"Input",scope)
-    if !connected {v=constant(g,{},3)}
+    if !connected {return untranslated(e,o,"missing position input")}
     if v==NONE {return NO_VALUE}
     v=convert(g,v,3)
-    local :: proc(space:int) -> bool {return space==LOCAL || space==INSTANCE}
-    switch {
-    case source==target || local(source) && local(target):return nodes(v)
-    case local(source) && target==WORLD:return nodes(world_point(e,v))
-    case source==WORLD && local(target):return nodes(object_point(e,v))
+    if source==INSTANCE {source=LOCAL}
+    if target==INSTANCE {target=LOCAL}
+    if source==target {return nodes(v)}
+    switch source {
+    case LOCAL:v=world_point(e,v)
+    case TRANSLATED:v=binary(g,.Add,v,world_place(e,.Camera_Position))
+    case WORLD:
+    case:return untranslated(e,o,"unsupported source position space")
     }
-    return untranslated(e,o,"Mirai programs see positions of the object and the world, not those of the camera, the view or particles")
+    switch target {
+    case LOCAL:return nodes(object_point(e,v))
+    case TRANSLATED:return nodes(binary(g,.Sub,v,world_place(e,.Camera_Position)))
+    case WORLD:return nodes(v)
+    }
+    return untranslated(e,o,"unsupported destination position space")
 }
 
 // a·x + b·y + c·z for the components of v.

@@ -1629,6 +1629,11 @@ the_object_and_its_positions_are_seen_by_a_program :: proc(t:^testing.T) {
     w=fx.writer(&b.p)
     fx.input_put(&w,"Input","ExpressionInput",{expression=forward})
     fx.enum_put(&w,"TransformType","EMaterialPositionTransformSource","TRANSFORMPOSSOURCE_World")
+    relative:=expression(&b,"TransformPosition","ToWorld",&w)
+    w=fx.writer(&b.p)
+    fx.input_put(&w,"Input","ExpressionInput",{expression=relative})
+    fx.int_put(&w,"TransformSourceType",1)
+    fx.int_put(&w,"TransformType",3)
     ahead:=expression(&b,"TransformPosition","Ahead",&w)
     w=fx.writer(&b.p)
     world:=expression(&b,"WorldPosition","World",&w)
@@ -1667,6 +1672,7 @@ the_object_and_its_positions_are_seen_by_a_program :: proc(t:^testing.T) {
     testing.expect(t,strings.contains(source,"unreal_point(ctx.object_position)"),"the pivot")
     for axis in 0..<3 {testing.expect(t,strings.contains(source,fmt.tprintf("unreal_object_axis(ctx,%d)",axis)),"the axes of the object")}
     testing.expect(t,strings.contains(source,"ctx.world_position"),"the world position into the object")
+    testing.expect(t,strings.contains(source,"ctx.view_direction*ctx.eye_distance"),"camera relative world")
 }
 
 // A material that multiplies its base color by the vertex colors is the

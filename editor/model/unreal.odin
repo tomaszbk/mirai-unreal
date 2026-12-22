@@ -32,7 +32,7 @@ import "mirai:store"
 FORMAT :: importer.Format{
     name="Unreal",
     extensions={0=".uasset"},
-    version=2,
+    version=3,
     space=SPACE,
     sniff=sniff,
     read=read,
@@ -381,6 +381,8 @@ geometry_build :: proc(c:^Context,name:string,materials:[]umesh.Material_Slot,ge
         for &source in uvs[i] {
             if source>=0 {source=min(source,i32(geometry.uv_count)-1)}
         }
+        // A runtime material override may need UV1 even if the default material only reads UV0.
+        if uvs[i][0]==0 && uvs[i][1]<0 && geometry.uv_count>1 {uvs[i][1]=1}
         builder.has_uv1||=uvs[i][1]>=0
         slots[i]=importer.builder_slot(&builder,id,label,row) or_return
     }
