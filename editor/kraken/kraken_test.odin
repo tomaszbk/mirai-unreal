@@ -395,3 +395,25 @@ kraken_decode_through_the_compressor_of_the_build :: proc(t:^testing.T) {
     testing.expect(t,string(out)==string(expected),"decoded bytes match")
     testing.expect(t,decode(&decoder,stream[:2],out)!=.None,"a truncated stream is refused")
 }
+
+@(test)
+lzb_quanta_overlap_and_truncation :: proc(t:^testing.T) {
+    d,err:=decoder_make()
+    if !testing.expect(t,err==nil) {return}
+    defer decoder_destroy(&d)
+    // One literal followed by a distance-one escape match and a final short literal.
+    stream:=[?]u8{0x8c,2,0,4,0xf1,'A',0x99,9,'B'}
+    out:[9]u8
+    testing.expect_value(t,decode(&d,stream[:],out[:]),Error.None)
+    testing.expect_value(t,string(out[:]),"AAAAAAAAB")
+    for n in 0..<len(stream) {testing.expect(t,decode(&d,stream[:n],out[:])!=.None)}
+    for bad in ([]u8{0x98,0x9a,0xf9}) {
+        stream[6]=bad
+        testing.expect(t,decode(&d,stream[:],out[:])!=.None)
+    }
+    // A fill quantum and a second quantum referring back into it.
+    blocks:=[?]u8{0x8c,2,0x7f,0xff,42,0x3f,0xff,0x80,3}
+    dst:[16388]u8
+    testing.expect_value(t,decode(&d,blocks[:],dst[:]),Error.None)
+    for b in dst {if b!=42 {testing.expect(t,false);break}}
+}
