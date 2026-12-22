@@ -117,22 +117,56 @@ cooked_sockets_and_anim_events_convert_cleanly :: proc(t:^testing.T) {
     }
 
     // Cooked anim events JSON.
-    ev_json:=`{"Name":"AM_Katana_Combo","SequenceLength":1.25,"RateScale":1.0,
-        "Notifies":[{"Name":"SwingSFX","Class":"AnimNotify_PlaySound","Time":0.15}],
-        "NotifyStates":[{"Name":"HitWindow","Class":"AnimNotifyState_Melee","Start":0.2,"End":0.55}],
-        "SyncMarkers":[{"Name":"RightFootDown","Time":0.4}],
-        "Sections":[{"Name":"Combo1","Start":0.0,"NextSectionName":"Combo2"}]}`
-    ev,everr:=cooked_anim_events_parse(ev_json,alloc)
-    _,ebad:=everr.?
-    testing.expect(t,!ebad)
-    testing.expect_value(t,ev.name,"AM_Katana_Combo")
-    testing.expect_value(t,len(ev.notifies),2)
-    if len(ev.notifies)==2 {
-        testing.expect_value(t,ev.notifies[0].name,"SwingSFX")
-        testing.expectf(t,math.abs(ev.notifies[1].duration-0.35)<1e-4,"dur %v",ev.notifies[1].duration)
+    ev_json:=`{"asset":"AM_Combo","length":1.25,"rate_scale":1.1,
+        "notifies":[
+            {"name":"SwingSFX","class":"AnimNotify_PlaySound","state":false,
+             "time":0,"trigger_time":0.0001,"track":0},
+            {"name":"HitWindow","class":"AnimNotifyState_Melee","state":true,
+             "time":0.2,"trigger_time":0.2001,"end_trigger_time":0.5499,"start":0.2,"end":0.55,"duration":0.35,
+             "track":6,"properties":{"Context":"MeleeSwing"}}],
+        "sync_markers":[{"name":"RightFootDown","time":0.4}],
+        "sections":[{"name":"Combo1","start":0,"end":0.75,"next":"Loop"},
+                    {"name":"Loop","start":0.75,"end":1.25,"next":"Loop"}]}`
+    ev,everr:=cooked_anim_events_parse(ev_json)
+    defer cooked_anim_events_destroy(&ev)
+    if !testing.expect(t,everr==nil) {return}
+    testing.expect_value(t,ev.name,"AM_Combo")
+    testing.expect_value(t,ev.length,f32(1.25))
+    testing.expect_value(t,ev.rate_scale,f32(1.1))
+    if testing.expect_value(t,len(ev.notifies),2) {
+        point,state:=ev.notifies[0],ev.notifies[1]
+        testing.expect(t,!point.state && point.name=="SwingSFX" && point.time==0)
+        testing.expect_value(t,point.trigger_time,f32(0.0001))
+        testing.expect_value(t,point.end_trigger_time,point.trigger_time)
+        testing.expect_value(t,state.end_trigger_time,f32(0.5499))
+        testing.expect(t,state.state && state.class=="AnimNotifyState_Melee")
+        testing.expect_value(t,state.track,6)
+        testing.expect_value(t,state.start,f32(0.2))
+        testing.expect_value(t,state.end,f32(0.55))
+        testing.expect_value(t,state.duration,f32(0.35))
+        testing.expect_value(t,json_str(state.properties["Context"]),"MeleeSwing")
     }
-    testing.expect_value(t,len(ev.sync_markers),1)
-    testing.expect_value(t,len(ev.sections),1)
+    if testing.expect_value(t,len(ev.sync_markers),1) {
+        testing.expect_value(t,ev.sync_markers[0],Cooked_Anim_Sync{"RightFootDown",0.4})
+    }
+    if testing.expect_value(t,len(ev.sections),2) {
+        testing.expect_value(t,ev.sections[1],Cooked_Anim_Section{"Loop",0.75,1.25,"Loop"})
+    }
+    for bad in ([?]string{
+        `{"Name":"Legacy","Length":1}`,
+        `{"asset":"A","length":1,"notifies":[{"state":false,"time":0,"name":"N","track":"1"}]}`,
+        `{"asset":"A","length":1,"notifies":[{"state":true,"time":0,"name":"N","track":0,
+          "start":0.5,"end":0.2}]}`,
+        `{"asset":"A","length":1,"notifies":[{"state":false,"time":0,"name":"N","track":0,
+          "trigger_time":"0"}]}`,
+        `{"asset":"A","length":1,"notifies":[{"state":true,"time":0,"name":"N","track":0,
+          "start":0,"end":0.2,"end_trigger_time":-0.1}]}`,
+        `{"asset":"A","length":1,"sections":[null]}`,
+    }) {
+        rejected,err:=cooked_anim_events_parse(bad)
+        testing.expect(t,err!=nil)
+        cooked_anim_events_destroy(&rejected)
+    }
 
     // Hostile JSON returns structured Error without crashing.
     _,herr:=cooked_material_parse("{broken",alloc)
@@ -434,12 +468,12 @@ cooked_review_invariants_and_zero_leaks :: proc(t:^testing.T) {
     defer cooked_sockets_destroy(socks)
     testing.expect_value(t,len(socks),1)
 
-    ev,_:=cooked_anim_events_parse(`{"Name":"AM_Combo","SequenceLength":2.0,"Notifies":[
-        {"Name":"Trail_Off","Time":1.20},
-        {"Name":"Trail_On","Time":0.10},
-        {"Name":"Trail_On","Time":0.80},
-        {"Name":"Trail_Off","Time":0.40}
-    ],"SyncMarkers":[{"Name":"Step","Time":0.5}]}`)
+    ev,_:=cooked_anim_events_parse(`{"asset":"AM_Combo","length":2.0,"notifies":[
+        {"name":"Trail_Off","state":false,"track":0,"time":1.20},
+        {"name":"Trail_On","state":false,"track":0,"time":0.10},
+        {"name":"Trail_On","state":false,"track":0,"time":0.80},
+        {"name":"Trail_Off","state":false,"track":0,"time":0.40}
+    ],"sync_markers":[{"name":"Step","time":0.5}]}`)
     defer cooked_anim_events_destroy(&ev)
     markers:=cooked_anim_markers(&ev)
     defer cooked_anim_markers_destroy(markers)
@@ -463,17 +497,16 @@ cooked_anim_events_emit_mirai_spans_and_paired_markers :: proc(t:^testing.T) {
     defer mem.dynamic_arena_destroy(&arena)
     alloc:=mem.dynamic_arena_allocator(&arena)
 
-    ev_json:=`{"Name":"AM_Katana_Slash","SequenceLength":1.2,"RateScale":1.0,
-        "Notifies":[
-            {"Name":"FortMeleeAnimTrails_On","Class":"AnimNotify_Trail","Time":0.12},
-            {"Name":"SwingSFX","Class":"AnimNotify_PlaySound","Time":0.15},
-            {"Name":"FortMeleeAnimTrails_Off","Class":"AnimNotify_Trail","Time":0.42}
+    ev_json:=`{"asset":"AM_Slash","length":1.2,"rate_scale":1.0,
+        "notifies":[
+            {"name":"FortMeleeAnimTrails_On","state":false,"track":0,"class":"AnimNotify_Trail","time":0.12},
+            {"name":"SwingSFX","state":false,"track":0,"class":"AnimNotify_PlaySound","time":0.15},
+            {"name":"FortMeleeAnimTrails_Off","state":false,"track":0,"class":"AnimNotify_Trail","time":0.42},
+            {"name":"MeleeHitWindow","class":"AnimNotifyState_Melee","state":true,
+             "time":0.18,"track":2,"start":0.18,"end":0.40}
         ],
-        "NotifyStates":[
-            {"Name":"MeleeHitWindow","Class":"AnimNotifyState_Melee","Start":0.18,"End":0.40}
-        ],
-        "SyncMarkers":[{"Name":"FootPlant","Time":0.30}],
-        "Sections":[{"Name":"Slash1","Start":0.0},{"Name":"Recovery","Start":0.55}]}`
+        "sync_markers":[{"name":"FootPlant","time":0.30}],
+        "sections":[{"name":"Slash1","start":0.0,"end":0.55},{"name":"Recovery","start":0.55,"end":1.2}]}`
 
     ev,err:=cooked_anim_events_parse(ev_json,alloc)
     _,bad:=err.?
