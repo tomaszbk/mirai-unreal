@@ -1146,6 +1146,10 @@ cooked_vfx_program :: proc(name:string,system,emitter,renderer:json.Object,alloc
             has_spawn,has_update=true,true
         }
     }
+    execution:=-1
+    if state:=fmt.tprintf("%s.ExecutionState",t.emitter);state in t.state_outputs {
+        execution=word_of(&t,state)
+    }
     // What the particles read of the emitter's and the system's values that prepare does not
     // compute yet.
     for name in t.words {
@@ -1239,12 +1243,16 @@ cooked_vfx_program :: proc(name:string,system,emitter,renderer:json.Object,alloc
     anchored:=t.local||reads_emitter
     if anchored {for c in ([4]string{"x","y","z","on"}) {field_of(&t,fmt.tprintf("nv.anchor.%s",c))}}
     p.births=len(emitter_outputs)>0&&len(counts)>0
+    prepare:=p.births||execution>=0
+    reads:=len(t.words)
+    if prepare {for output in computed {word_of(&t,output)}}
     if len(t.words)>STATE_WORDS {note(&t.notes,fmt.tprintf("%d values of the emitter and the system, more than the state of a program holds",len(t.words)))}
     if len(t.fields)*4>ATTRIBUTE_BYTES {note(&t.notes,fmt.tprintf("%d values of each particle, more than a program keeps",len(t.fields)))}
 
     w:=strings.builder_make(allocator)
     fmt.sbprintf(&w,"//! mirai vfx %s\n//! moves\n",name)
-    if p.births {strings.write_string(&w,"//! prepare\n//! births\n")}
+    if prepare {strings.write_string(&w,"//! prepare\n")}
+    if p.births {strings.write_string(&w,"//! births\n")}
     for res in t.resources {fmt.sbprintf(&w,"//! resource %s %s\n",res.name,res.kind)}
     strings.write_string(&w,"//! parameter scale {\"default\":1,\"min\":0,\"max\":100}\n")
     for _,i in t.textures {fmt.sbprintf(&w,"//! parameter field%d {{\"kind\":\"texture\"}}\n",i)}
@@ -1409,7 +1417,7 @@ cooked_vfx_program :: proc(name:string,system,emitter,renderer:json.Object,alloc
         strings.write_string(&w,"    a.f_nv_anchor_on = 0u;\n")
         strings.write_string(&w,"    if (nv_channel_birth) { float3 nv_at = nv_place_back(ctx, nv_birth_pos, NV_LOCAL); a.f_nv_anchor_x = nf(nv_at.x); a.f_nv_anchor_y = nf(nv_at.y); a.f_nv_anchor_z = nf(nv_at.z); a.f_nv_anchor_on = 1u; }\n")
     }
-    if p.births {
+    if prepare {
         strings.write_string(&w,"    float nv_dt = fv(mirai_vfx_state_load(ctx, 4u)); if (nv_dt <= 0.0) nv_dt = 1.0 / 60.0;\n")
         strings.write_string(&w,"    Nv e = nv_frame(ctx, nv_dt, particle.seed);\n")
         strings.write_string(&w,"    if (!nv_channel_birth && mirai_vfx_state_load(ctx, 0u) != 0u) { e.prev_owner = float3(fv(mirai_vfx_state_load(ctx, 1u)), fv(mirai_vfx_state_load(ctx, 2u)), fv(mirai_vfx_state_load(ctx, 3u))); e.velocity = (e.owner - e.prev_owner) / nv_dt; }\n")
@@ -1450,6 +1458,12 @@ cooked_vfx_program :: proc(name:string,system,emitter,renderer:json.Object,alloc
     strings.write_string(&w,"    nv_leave(ctx, particle, a);\n    if (!keep) { particle.age = 1.0; particle.lifetime = 1.0; }\n}\n")
 
     strings.write_string(&w,"void update(Mirai_Vfx_Context ctx, Parameters p, inout Mirai_Vfx_Particle particle, inout Attributes a) {\n")
+    if execution>=0 {
+        // ENiagaraExecutionState: Inactive (1) lets live particles finish. InactiveClear (2),
+        // Complete (3) and Disabled (4) discard them before any particle script runs.
+        fmt.sbprintf(&w,"    uint nv_execution = mirai_vfx_state_load(ctx, %du);\n",execution)
+        strings.write_string(&w,"    if (nv_execution >= 2u && nv_execution <= 4u) { particle.age = particle.lifetime; return; }\n")
+    }
     strings.write_string(&w,"    Nv e = nv_frame(ctx, ctx.delta_time, particle.seed ^ (uint(ctx.time * 1000.0) * 2654435761u));\n    e.exec = ctx.particle;\n")
     if anchored {strings.write_string(&w,"    nv_anchor_frame(ctx, e, a);\n")}
     strings.write_string(&w,"    nv_enter(ctx, particle, a);\n")
@@ -1547,13 +1561,18 @@ cooked_vfx_program :: proc(name:string,system,emitter,renderer:json.Object,alloc
         if has_field(&t,unseen)||has_field(&t,fmt.tprintf("%s.x",unseen)) {note(&t.limits,fmt.tprintf("%s of each particle",unseen))}
     }
 
-    if p.births {
+    if prepare {
         strings.write_string(&w,"void prepare(Mirai_Vfx_Context ctx, Parameters p) {\n")
-        for i in 0..<len(t.words) {fmt.sbprintf(&w,"    uint s%d = mirai_vfx_state_load(ctx, %du);\n",i,i)}
+        for i in 0..<reads {fmt.sbprintf(&w,"    uint s%d = mirai_vfx_state_load(ctx, %du);\n",i,i)}
         // An emitter that starts again starts from nothing: the words keep what its last run left.
         strings.write_string(&w,"    if (ctx.emitter_age <= ctx.delta_time + 1e-5) {")
-        for i in 0..<len(t.words) {fmt.sbprintf(&w," s%d = 0u;",i)}
+        for i in 0..<reads {fmt.sbprintf(&w," s%d = 0u;",i)}
         strings.write_string(&w," }\n")
+        if execution>=0 {
+            // Complete and Disabled need a restart. InactiveClear lasts one tick.
+            fmt.sbprintf(&w,"    if (s%d == 3u || s%d == 4u) return;\n",execution,execution)
+            fmt.sbprintf(&w,"    if (s%d == 2u) s%d = 1u;\n",execution,execution)
+        }
         strings.write_string(&w,"    Nv e = nv_frame(ctx, ctx.delta_time, ctx.emitter * 2246822519u + uint(ctx.time * 1000.0));\n")
         // How fast the emitter moves: from where it was the frame before.
         strings.write_string(&w,"    if (s0 != 0u) { e.prev_owner = float3(fv(s1), fv(s2), fv(s3)); if (ctx.delta_time > 0.0) e.velocity = (e.owner - e.prev_owner) / ctx.delta_time; }\n")
@@ -1561,10 +1580,12 @@ cooked_vfx_program :: proc(name:string,system,emitter,renderer:json.Object,alloc
         strings.write_string(&w,"    mirai_vfx_state_store(ctx, 0u, 1u);\n    mirai_vfx_state_store(ctx, 1u, nf(e.owner.x));\n    mirai_vfx_state_store(ctx, 2u, nf(e.owner.y));\n    mirai_vfx_state_store(ctx, 3u, nf(e.owner.z));\n    mirai_vfx_state_store(ctx, 4u, nf(ctx.delta_time));\n")
         for output,i in computed {fmt.sbprintf(&w,"    mirai_vfx_state_store(ctx, %du, n%d);\n",word_of(&t,output),i)}
         strings.write_string(&w,"}\n")
+    }
+    if p.births {
         strings.write_string(&w,"uint births(Mirai_Vfx_Context ctx, Parameters p) {\n    uint n = 0u;\n")
         // An emitter that is no longer active starts nothing, whatever its script goes on computing.
-        if execution:=fmt.tprintf("%s.ExecutionState",t.emitter);execution in t.state_outputs {
-            fmt.sbprintf(&w,"    if (mirai_vfx_state_load(ctx, %du) != 0u) return 0u;\n",word_of(&t,execution))
+        if execution>=0 {
+            fmt.sbprintf(&w,"    if (mirai_vfx_state_load(ctx, %du) != 0u) return 0u;\n",execution)
         }
         for word in counts {fmt.sbprintf(&w,"    n += uint(max(int(mirai_vfx_state_load(ctx, %du)), 0));\n",word)}
         strings.write_string(&w,"    return n;\n}\n")

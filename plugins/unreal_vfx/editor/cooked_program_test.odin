@@ -135,6 +135,41 @@ cooked_emitter_runs_its_scripts_as_a_program :: proc(t:^testing.T) {
 }
 
 @(test)
+cooked_emitter_clears_live_particles_only_when_its_state_requires_it :: proc(t:^testing.T) {
+    arena:mem.Dynamic_Arena
+    mem.dynamic_arena_init(&arena)
+    defer mem.dynamic_arena_destroy(&arena)
+    alloc:=mem.dynamic_arena_allocator(&arena)
+    for c in ([]struct{state,counts:bool}{{true,true},{true,false},{false,true},{false,false}}) {
+        doc:=PROGRAM_SYSTEM
+        if !c.state {doc,_=strings.replace_all(doc,"Burst.ExecutionState","Burst.Other",alloc)}
+        if !c.counts {doc,_=strings.replace_all(doc,"Burst.Spawn.Count","Burst.OtherCount",alloc)}
+        sys,err:=cooked_niagara_build(doc,alloc)
+        _,bad:=err.?
+        if !testing.expect(t,!bad&&len(sys.emitters)==1&&len(sys.emitters[0].layers)==1) {continue}
+        src:=sys.emitters[0].layers[0].program_source
+        testing.expect_value(t,strings.contains(src,"//! prepare\n"),c.state||c.counts)
+        testing.expect_value(t,strings.contains(src,"//! births\n"),c.counts)
+        load:="uint nv_execution = mirai_vfx_state_load(ctx, "
+        at:=strings.index(src,load)
+        if !testing.expect_value(t,at>=0,c.state)||!c.state {continue}
+        tail:=src[at+len(load):]
+        end:=strings.index(tail,"u);")
+        if !testing.expect(t,end>0) {continue}
+        word:=tail[:end]
+        // n3 is Burst.ExecutionState. The same word gates births and the very first update.
+        testing.expect(t,strings.contains(src,fmt.tprintf("mirai_vfx_state_store(ctx, %su, n3);",word)))
+        testing.expect_value(t,strings.contains(src,fmt.tprintf("if (mirai_vfx_state_load(ctx, %su) != 0u) return 0u;",word)),c.counts)
+        testing.expect(t,strings.contains(src,fmt.tprintf("if (s%s == 3u || s%s == 4u) return;",word,word)))
+        testing.expect(t,strings.contains(src,fmt.tprintf("if (s%s == 2u) s%s = 1u;",word,word)))
+        update:=strings.index(src,"void update(")
+        if !testing.expect(t,update>=0&&update<at) {continue}
+        kill:=strings.index(src[update:],"if (nv_execution >= 2u && nv_execution <= 4u) { particle.age = particle.lifetime; return; }")
+        testing.expect(t,kill>0&&kill<strings.index(src[update:],"nv_enter(ctx, particle, a);"))
+    }
+}
+
+@(test)
 cooked_program_survives_what_is_no_system :: proc(t:^testing.T) {
     tracking:mem.Tracking_Allocator
     mem.tracking_allocator_init(&tracking,context.allocator)
