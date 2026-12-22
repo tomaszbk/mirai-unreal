@@ -3,6 +3,7 @@ package uasset
 import "core:fmt"
 import "core:math/linalg"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
@@ -141,14 +142,32 @@ the_rate_scale_of_an_animation_is_baked_into_its_times_and_slopes :: proc(t:^tes
 }
 
 @(test)
-additive_animations_and_animations_without_their_skeleton_are_refused_with_the_reason :: proc(t:^testing.T) {
-    f:=fixture.animation_figure(.UE4)
-    f.additive="AAT_LocalSpaceBase"
-    folder,path:=animation_project("anim-additive",fixture.animation_package(f))
-    defer os.remove_all(folder)
-    _,error:=importer.import_model(path,FORMATS[:])
-    testing.expect_value(t,error.code,importer.Error_Code.Unsupported)
-    testing.expectf(t,strings.contains(error.message,"additive") && strings.contains(error.message,"No additive"),"%s",error.message)
+an_additive_animation_is_its_whole_pose_and_says_its_layer :: proc(t:^testing.T) {
+    keys:[3][]anim.Keyframe
+    for additive,i in ([3]string{"","AAT_LocalSpaceBase","AAT_RotationOffsetMeshSpace"}) {
+        f:=fixture.animation_figure(.UE4)
+        f.additive=additive
+        folder,path:=animation_project(fmt.tprintf("anim-additive-%d",i),fixture.animation_package(f))
+        defer os.remove_all(folder)
+        model,error:=importer.import_model(path,FORMATS[:])
+        if !testing.expectf(t,error.code==.None && len(model.animations)==1,"%q: %s",additive,error.message) {return}
+        defer importer.model_destroy(&model)
+        spine,found:=track_of(model.animations[0],"root/spine",.Position)
+        testing.expect(t,found)
+        keys[i]=slice.clone(spine.keys,context.temp_allocator)
+        testing.expect(t,slice.equal(keys[i],keys[0]),"the pose of the asset")
+        told:=0
+        for warning in model.warnings {
+            if !strings.contains(warning,"additive layer") {continue}
+            told+=1
+            testing.expect(t,strings.contains(warning,"at rest") && strings.contains(warning,"mesh_space")==(i==2),warning)
+        }
+        testing.expect_value(t,told,1 if i>0 else 0)
+    }
+}
+
+@(test)
+an_animation_without_its_skeleton_is_refused_with_the_reason :: proc(t:^testing.T) {
 
     alone,alone_path:=animation_project("anim-alone",fixture.animation_package(fixture.animation_figure(.UE4)),false)
     defer os.remove_all(alone)
