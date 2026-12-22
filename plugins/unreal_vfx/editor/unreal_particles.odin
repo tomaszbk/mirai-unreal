@@ -264,7 +264,7 @@ UNENDING_SECONDS :: f32(3600)
 UNREAL_PARTICLE_DEFAULTS :: effect.Particle_Info{
     duration=1,shape=.Point,
     lifetime={1,1},size={0.01,0.01},colors={{1,1,1,1},{1,1,1,1}},intensity=1,emission_mode=.Relative,
-    blend=.Alpha,distortion=effect.PARTICLE_DEFAULTS.distortion,lit=true,flipbook={1,1},
+    blend=.Alpha,distortion=effect.PARTICLE_DEFAULTS.distortion,flipbook={1,1},
     flipbook_motion_scale=effect.PARTICLE_DEFAULTS.flipbook_motion_scale,
     size_over_life=effect.PARTICLE_CURVE_ONE,
     color_over_life={colors={0..<effect.PARTICLE_CURVE_KEYS={1,1,1,1}},times={0,1,1,1,1,1,1,1}},
@@ -586,7 +586,7 @@ UE5_MATERIAL_REFRACTION_MODE_NONE :: 100
 // motion vectors its parameters give.
 @(private)
 material_look :: proc(d:^level.Document,material:level.Ref) -> (look:Material_Look) {
-    look.blend,look.lit=.Alpha,true
+    look.blend=.Alpha
     look.distortion=effect.PARTICLE_DEFAULTS.distortion
     look.motion_scale=effect.PARTICLE_DEFAULTS.flipbook_motion_scale
     mode,shading:string
@@ -607,7 +607,7 @@ material_look :: proc(d:^level.Document,material:level.Ref) -> (look:Material_Lo
         if !ok {break}
         current=parent
     }
-    look.lit=!shaded || shading!="MSM_Unlit"
+    look.lit=shaded && shading!="MSM_Unlit"
     switch mode {
     case "BLEND_Additive": look.blend=.Additive
     case "BLEND_Modulate": look.blend=.Multiply

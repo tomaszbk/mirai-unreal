@@ -17,6 +17,8 @@ import fx "project:plugins/unreal/editor/material/fixture"
 import "project:plugins/unreal/editor/level"
 import uasset "project:plugins/unreal/editor/model"
 import "mirai:core"
+import "mirai:host/uitree"
+import ui_cook "mirai:cook/uitree"
 import render "mirai:engine/render"
 import "mirai:project"
 import "mirai:std/base"
@@ -360,10 +362,11 @@ a_map_becomes_a_scene_of_entities_meshes_lights_and_cameras_in_the_units_of_mira
         testing.expect_value(t,overrides,[2]int{0,2})
         prefab_path:=""
         for a in report.imports.assets {if a.id==prefab_id {prefab_path=a.path}}
-        testing.expect(t,strings.has_suffix(prefab_path,"/assets/Map/Lamp.scene"),prefab_path)
+        testing.expect(t,strings.has_suffix(prefab_path,"/assets/Map/Lamp.prefab"),prefab_path)
         prefab:asset.Scene
         if testing.expect_value(t,asset.scene_load(&prefab,&types,prefab_path),asset.Error.None) {
             defer asset.scene_destroy(&prefab)
+            testing.expect_value(t,prefab.doc.kind,asset.KIND_PREFAB)
             testing.expect_value(t,asset.scene_entity_count(&prefab),3)
             root,_:=asset.prefab_root(&prefab)
             row,_:=asset.scene_entity_find(&prefab,root)
@@ -1535,4 +1538,17 @@ slot_shown :: proc(scene:^asset.Scene,e:base.Entity_Id,row:int) -> base.Asset_Id
     if slots.materials[row]!={} {return slots.materials[row]}
     renderer,_:=asset.scene_get(scene,e,"Mesh_Renderer",render.Mesh_Renderer)
     return renderer.material
+}
+
+@(test)
+text_render_is_a_versioned_interface_source :: proc(t:^testing.T) {
+    id:=base.Asset_Id{17,23}
+    source:=text_source(id,"A \"sign\"\nB",20,90,48,{255,128,0,255},.Center)
+    file:asset.Registry_File
+    testing.expect(t,asset.ui_source_probe(&file,source)==.None,string(source))
+    testing.expect_value(t,file.id,id)
+    data,imports,why:=uitree.read_source(nil,nil,id,string(source))
+    if !testing.expect(t,why=="",why) {return}
+    testing.expect_value(t,ui_cook.validate(data,imports),asset.Error.None)
+    testing.expect_value(t,len(data.nodes),1)
 }

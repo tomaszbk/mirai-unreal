@@ -51,9 +51,9 @@ blueprint_prefab :: proc(c:^Context,class:string,actors:[]int,index:int,children
     scene:=&c.sections[first_section].scene
     name:=unreal.asset_name(strings.trim_suffix(class[strings.last_index_byte(class,'.')+1:],"_C"))
     first:=c.actor_entities[actors[0]]
-    id,path,info:=asset_place(c,asset.KIND_SCENE,name,index,".scene")
+    id,path,info:=asset_place(c,asset.KIND_PREFAB,name,index,asset.PREFAB_EXTENSION)
     prefab:asset.Scene
-    if error:=asset.scene_init(&prefab,c.types,id,context.temp_allocator);error!=.None {return fail_write(c,"the prefab of %s (%v creating it)",name,error)}
+    if error:=asset.scene_init(&prefab,c.types,id,context.temp_allocator,kind=asset.KIND_PREFAB);error!=.None {return fail_write(c,"the prefab of %s (%v creating it)",name,error)}
     defer asset.scene_destroy(&prefab)
     remap:=make(map[base.Entity_Id]base.Entity_Id,context.temp_allocator)
     for e,place in subtree_places(scene,section_children(c,children,first_section),first) {remap[e]=base.Entity_Id(base.name_hash(fmt.tprintf("%s|%s",class,place)))}

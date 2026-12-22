@@ -108,7 +108,13 @@ a_spline_mesh_of_unreal_bends_its_mesh_where_unreal_does :: proc(t:^testing.T) {
     points:=[][3]f64{{-50,-20,-10},{50,30,15},{10,-5,7},{-25,30,-10},{0,0,0},{50,-20,15}}
     for c in cases {
         bend,ok:=spline_bend(c.unreal.s,axes[c.unreal.axis],c.unreal.up,c.unreal.smooth,c.unreal.boundary)
-        if !testing.expectf(t,ok && shapes.bend_valid(bend),"%s: a valid Bend",c.name) {continue}
+        if !testing.expectf(t,ok,"%s: imported axes",c.name) {continue}
+        valid:=shapes.bend_valid(bend)
+        if c.unreal.s.start_scale.x<0 {
+            testing.expect(t,!valid,"a reflected cross section reverses shared mesh winding")
+            testing.expect_value(t,bend.start_scale.x,f32(c.unreal.s.start_scale.x))
+            testing.expect_value(t,bend.end_scale.x,f32(c.unreal.s.end_scale.x))
+        } else if !testing.expectf(t,valid,"%s: a valid Bend",c.name) {continue}
         for p in points {
             want:=level.point_to_mirai(unreal_place(c.unreal,bounds,p))
             got:=shapes.bend_place(bend,level.mirai_box(bounds),level.point_to_mirai(p))

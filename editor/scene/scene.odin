@@ -344,7 +344,6 @@ document_import :: proc(d:^level.Document,source:string,size,hash:u64,options:im
     c.source=source
     engine:=""
     for mount in mounts {if mount.package_prefix=="/Engine" {engine=mount.directory}}
-    if engine=="" {warn(&c,"%s: %s",stem,unreal.ENGINE_UNSET)}
     material_write.builder_init(&c.images,c.lib,c.report.allocator,&c.library_lock,IMAGES_BUDGET)
     defer material_write.builder_destroy(&c.images)
     defer if c.decoder_ready {kraken.decoder_destroy(&c.decoder)}
@@ -372,6 +371,7 @@ document_import :: proc(d:^level.Document,source:string,size,hash:u64,options:im
     if begin_error:=importer.outputs_begin(&c.outputs,source,asset.safe_name(stem),size,hash,importer.import_version(LEVEL_VERSION),c.options,allocator);begin_error.code!=.None {
         return {},fail(caller,begin_error.code,"%s",begin_error.message)
     }
+    if engine=="" {warn(&c,"%s: %s",stem,unreal.ENGINE_UNSET)}
     scene_id,scene_path:=importer.output_root(&c.outputs,asset.KIND_SCENE,stem,".scene")
     base.profile_end(outputs_zone)
     c.writers=virtual_texture_writers(&c)

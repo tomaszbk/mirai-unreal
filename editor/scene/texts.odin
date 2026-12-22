@@ -6,7 +6,9 @@ import "core:strings"
 import "mirai:asset"
 import "project:plugins/unreal/editor/level"
 import "mirai:engine/gui"
-import "mirai:host"
+import "mirai:cook/author"
+import ui_cook "mirai:cook/uitree"
+import "mirai:host/uitree"
 import "mirai:std/base"
 import mm "mirai:std/math"
 import "mirai:ui"
@@ -86,24 +88,12 @@ text_ui :: proc(c:^Context,text:string,size,width,height:f32,color:ui.Color,alig
     defer c.texts[hash]=id
     name:=fmt.tprintf("Text_%08x",u32(hash))
     path:string
-    info:asset.Import_Info
-    id,path,info=asset_place(c,asset.KIND_UI,name,len(c.texts),".ui")
-    texts:=make([dynamic]u8,context.temp_allocator)
-    data:=ui.Tree_Data{text=texts[:],
-        styles={{},{text={size=size,color=color,align_x=align_x}}},
-        nodes={ui.tree_node_record(&texts,-1,{kind=.Text,name="text",style=1,text=text,layout={width=ui.fixed(width),height=ui.fixed(height)}})},
+    id,path,_=asset_place(c,asset.KIND_UI,name,len(c.texts),".ui")
+    bytes:=text_source(id,text,size,width,height,color,align_x)
+    data,imports,problem:=uitree.read_source(nil,c.types,id,string(bytes))
+    if problem!="" || ui_cook.validate(data,imports,context.temp_allocator)!=.None {
+        return {},fail_write(c,"the text %s (%s)",name,problem)
     }
-    data.text=texts[:]
-    doc:asset.Document
-    if error:=host.ui_tree_document(&doc,c.types,id,data,{},context.temp_allocator);error!=.None {
-        warn(c,"the text %q could not be written (%v)",text,error)
-        id={}
-        return
-    }
-    defer asset.document_destroy(&doc)
-    if asset.import_put(&doc,c.types,&info)!=.None {return {},fail_write(c,"the text %s",name)}
-    bytes,error:=asset.document_bytes(&doc,context.temp_allocator)
-    if error!=.None {return {},fail_write(c,"the text %s",name)}
     if !asset_write(c,id,name,path,bytes,fmt.tprintf("%d characters",len(text))) {id={};return}
     return id,true
 }
@@ -114,4 +104,14 @@ srgb_byte :: proc(linear:f32) -> u8 {
     v:=clamp(linear,0,1)
     s:=v<=0.0031308?12.92*v:1.055*math.pow(v,1/2.4)-0.055
     return u8(clamp(s*255+0.5,0,255))
+}
+
+@(private)
+text_source :: proc(id:base.Asset_Id,text:string,size,width,height:f32,color:ui.Color,align_x:ui.Align) -> []u8 {
+    source:=fmt.tprintf(`{{"version":%d,"id":"%016x%016x","nodes":[{{
+        "name":"text","kind":"Text","text":%s,"width":%v,"height":%v,
+        "look":{{"size":%v,"color":"%s","text_x":"%v"}
+    }]}`,asset.UI_SOURCE_VERSION,id[0],id[1],author.ui_json_quote(text),width,height,
+        size,author.doc_color_text(color),align_x)
+    return transmute([]u8)source
 }
