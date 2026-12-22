@@ -31,8 +31,8 @@ a_post_process_volume_blends_beyond_its_brush_as_in_unreal :: proc(t:^testing.T)
 // The post process of a level is Unreal's defaults everywhere, under each
 // volume with what it overrides over what the unbound volumes below it give:
 // a bound volume that overrides only the contrast keeps the exposure and the
-// saturation of the unbound one under it. Saturation, contrast and gamma are
-// a ColorGrade layer; without the lens plugin's bridge, bloom (its method too)
+// saturation of the unbound one under it. Saturation, contrast, gamma and gain
+// are a ColorGrade layer; without the lens plugin's bridge, bloom (its method too)
 // and vignette are a warning that names that plugin, apart from what has no
 // equivalent. Mirai's light bounces as Lumen's does: only a volume without
 // dynamic global illumination has no equivalent.
@@ -128,17 +128,23 @@ a_post_process_volume_overrides_unreals_defaults_over_the_volumes_below_it :: pr
     testing.expect(t,base_look.zone.priority<1,"under every volume")
     global_look:=looks["Global"]
     testing.expect_value(t,global_look.exposure.compensation,-1-unreal_display_offset())
-    testing.expect_value(t,graded(t,&report,&types,global_look.layers[0].material,"saturation"),[4]f64{0.5,0.25,0.25,0})
+    testing.expect_value(t,graded(t,&report,&types,global_look.layers[0].material,"saturation"),[4]f64{1.0/3,0,0,0})
     room_look,roomed:=looks["Room"]
     if !testing.expect(t,roomed,"the room is a View_Volume") {return}
     testing.expect_value(t,room_look.exposure.compensation,-1-unreal_display_offset())
-    testing.expect_value(t,graded(t,&report,&types,room_look.layers[0].material,"saturation"),[4]f64{0.5,0.25,0.25,0})
-    testing.expect_value(t,graded(t,&report,&types,room_look.layers[0].material,"contrast"),[4]f64{2,2,2,0})
-    testing.expect_value(t,graded(t,&report,&types,room_look.layers[0].material,"gamma"),[4]f64{0.5,0.25,0.5,0})
-    // A gain of 16, 1 and 4 after a contrast of 2 and a gamma of 0.5, 0.25
-    // and 0.5 is a tint of 16^0.25, 1^0.125 and 4^0.25 before them.
+    testing.expect_value(t,graded(t,&report,&types,room_look.layers[0].material,"saturation"),[4]f64{1.0/3,0,0,0})
+    testing.expect_value(t,graded(t,&report,&types,room_look.layers[0].material,"contrast"),[4]f64{4,8,4,0})
+    // The grade gives each channel what Unreal does: a contrast of 2 around 0.18, a gamma of 0.5, 0.25 and
+    // 0.5 around 1, and a gain of 16, 1 and 4.
     tint:=graded(t,&report,&types,room_look.layers[0].material,"tint")
-    for want,i in ([3]f64{2,1,math.SQRT_TWO}) {testing.expectf(t,abs(tint[i]-want)<1e-6,"the tint that gives the gain: %v",tint)}
+    gammas,gains:=[3]f64{0.5,0.25,0.5},[3]f64{16,1,4}
+    for i in 0..<3 {
+        for x in ([3]f64{0.05,0.18,0.9}) {
+            want:=math.pow(math.pow(x/0.18,2)*0.18,1/gammas[i])*gains[i]
+            got:=math.pow(x*tint[i]/0.18,2/gammas[i])*0.18
+            testing.expectf(t,abs(got-want)<1e-9*max(want,1),"channel %d at %v is %v, not %v",i,x,got,want)
+        }
+    }
     testing.expect_value(t,graded(t,&report,&types,global_look.layers[0].material,"tint"),[4]f64{1,1,1,0})
 }
 

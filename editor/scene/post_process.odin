@@ -19,8 +19,8 @@ import "mirai:std/base"
 // Lens_Volume of the lens bridge on its entity); a volume is a View_Volume
 // where its box is, or everywhere when it is unbound, holding what it
 // overrides over what the unbound volumes below it and the defaults give.
-// Its exposure is the Exposure of the view and its saturation, contrast and gamma,
-// a layer of the engine's ColorGrade. What has no equivalent is a warning.
+// Its exposure is the Exposure of the view and its saturation, contrast, gamma
+// and gain, a layer of the engine's ColorGrade. What has no equivalent is a warning.
 
 // What Unreal makes the defaults of the post process of the level, which it
 // applies with or without a volume.
@@ -103,9 +103,6 @@ setting_default :: proc(c:^Context,name:string) -> (value:[4]f64,text:string) {
     case "Bloom4Tint","Bloom5Tint":return {0.066,0.066,0.066,1},""
     case "Bloom6Tint":return {0.061,0.061,0.061,1},""
     case "VignetteIntensity":return {0.4,0,0,0},""
-    case "ColorCorrectionShadowsMax":return {0.09,0,0,0},""
-    case "ColorCorrectionHighlightsMin":return {0.5,0,0,0},""
-    case "ColorCorrectionHighlightsMax":return {1,0,0,0},""
     }
     if strings.has_prefix(name,"ColorSaturation") || strings.has_prefix(name,"ColorContrast") || strings.has_prefix(name,"ColorGamma") || strings.has_prefix(name,"ColorGain") {return {1,1,1,1},""}
     return
@@ -118,19 +115,11 @@ EXPOSURE_SETTINGS :: []string{
     "AutoExposureSpeedDown","AutoExposureApplyPhysicalCameraExposure","CameraShutterSpeed","CameraISO","DepthOfFieldFstop",
 }
 
-// The parameters of ColorGrade and the settings that give them: the xyz of
-// a Vector4 times its w, or a number. The tint, which multiplies the color
-// before its contrast and gamma, is the gain they raise to what multiplies
-// it after them (grade_gain).
+// The settings a layer of ColorGrade gives, each the xyz of a Vector4 times its w.
 @(private)
-GRADE_PARAMETERS :: [?][2]string{
-    {"tint","ColorGain"},{"saturation","ColorSaturation"},{"contrast","ColorContrast"},{"gamma","ColorGamma"},
-    {"shadows_saturation","ColorSaturationShadows"},{"shadows_contrast","ColorContrastShadows"},{"shadows_gamma","ColorGammaShadows"},
-    {"shadows_end","ColorCorrectionShadowsMax"},
-    {"midtones_saturation","ColorSaturationMidtones"},{"midtones_contrast","ColorContrastMidtones"},{"midtones_gamma","ColorGammaMidtones"},
-    {"highlights_saturation","ColorSaturationHighlights"},{"highlights_contrast","ColorContrastHighlights"},{"highlights_gamma","ColorGammaHighlights"},
-    {"highlights_start","ColorCorrectionHighlightsMin"},{"highlights_end","ColorCorrectionHighlightsMax"},
-}
+GRADE_SETTINGS :: [?]string{"ColorSaturation","ColorContrast","ColorGamma","ColorGain"}
+@(private)
+GRADE_PARAMETERS :: [?]string{"tint","contrast","saturation"}
 
 // Those the lens plugin translates, through its bridge (unreal_lens): the
 // light the bloom scatters and the vignette.
@@ -280,9 +269,9 @@ exposure_from :: proc(c:^Context,s:^Post_Settings,aperture:f32) -> (e:render.Exp
     }
     e.min_ev100=ev100(c,post_real(c,s,"AutoExposureMinBrightness"))
     e.max_ev100=ev100(c,post_real(c,s,"AutoExposureMaxBrightness"))
-    // Unreal changes as many EV a second, three times faster toward more light.
-    e.adaptation_mode=.Speed
-    e.adaptation=f32(1/max(post_real(c,s,"AutoExposureSpeedDown"),1e-3))
+    // Unreal nears its exposure by speed/1.5 of what is left a second over the last 1.5 EV, so 95 % of
+    // the way takes three times 1.5/speed seconds; three times faster toward more light.
+    e.adaptation=f32(3*1.5/max(post_real(c,s,"AutoExposureSpeedDown"),1e-3))
     // A manual exposure is that of a physical camera: f-number, shutter and ISO.
     stop:=post_real(c,s,"DepthOfFieldFstop")
     if aperture>0 && !post_own(s,"DepthOfFieldFstop") {stop=f64(aperture)}
@@ -299,23 +288,24 @@ exposure_from :: proc(c:^Context,s:^Post_Settings,aperture:f32) -> (e:render.Exp
 // it is; any is false when the volume they are of overrides none of it.
 @(private)
 grade_from :: proc(c:^Context,s:^Post_Settings) -> (layer:render.Post_Process_Layer,any:bool) {
-    parameters:[len(GRADE_PARAMETERS)]asset.Material_Parameter
+    values:[len(GRADE_SETTINGS)][3]f64
     identity:=true
-    for g,i in GRADE_PARAMETERS {
-        any||=post_own(s,g[1])
-        p:=&parameters[i]
-        base.text_set(p.name[:],g[0])
-        p.kind=.Float
-        v:=post_vector(c,s,g[1])
-        if strings.has_prefix(g[1],"ColorCorrection") {
-            p.components,p.value=1,{v[0],0,0,0}
-            continue
-        }
-        p.components,p.value=3,{v.x*v.w,v.y*v.w,v.z*v.w,0}
-        if g[1]=="ColorGain" {p.value=grade_gain(c,s,p.value)}
-        identity&&=p.value=={1,1,1,0}
+    for name,i in GRADE_SETTINGS {
+        any||=post_own(s,name)
+        v:=post_vector(c,s,name)
+        values[i]=v.xyz*v.w
+        identity&&=values[i]=={1,1,1}
     }
     if identity {return}
+    saturation,contrast,gamma,gain:=values[0],values[1],values[2],values[3]
+    if saturation.x!=saturation.y || saturation.y!=saturation.z {warn(c,"a post process saturates each channel by its own, %v; Mirai's grade takes their mean",saturation)}
+    parameters:[len(GRADE_PARAMETERS)]asset.Material_Parameter
+    for name,i in GRADE_PARAMETERS {
+        base.text_set(parameters[i].name[:],name)
+        parameters[i].kind,parameters[i].components=.Float,3
+    }
+    for i in 0..<3 {parameters[0].value[i],parameters[1].value[i]=grade_power(contrast[i],gamma[i],gain[i])}
+    parameters[2].components,parameters[2].value=1,{(saturation.x+saturation.y+saturation.z)/3,0,0,0}
     for &known in c.grades {
         if slice.equal(known.parameters[:],parameters[:]) {return {material=known.id,enabled=true},any}
     }
@@ -332,20 +322,15 @@ grade_from :: proc(c:^Context,s:^Post_Settings) -> (layer:render.Post_Process_La
     return {material=id,enabled=true},any
 }
 
-// The tint that gives a gain, which multiplies the color after its contrast
-// k and gamma g: the grade raises the color to k/g, so a gain G after it is
-// a tint G^(g/k) before it, exactly where the shadows, midtones and
-// highlights leave those of the whole image as they are. Without contrast the
-// grade is the same gray at any tint, and the gain is lost.
+// Unreal raises a channel to its contrast k around middle gray, to 1/gamma around white, and
+// multiplies it by its gain; ColorGrade tints it and raises it to one power around middle gray. The
+// power is k/gamma, and the tint is what makes both the same curve.
 @(private)
-grade_gain :: proc(c:^Context,s:^Post_Settings,gain:[4]f64) -> (tint:[4]f64) {
-    k,g:=post_vector(c,s,"ColorContrast"),post_vector(c,s,"ColorGamma")
-    tint={1,1,1,0}
-    for i in 0..<3 {
-        contrast,gamma:=k[i]*k.w,max(g[i]*g.w,0.01)
-        if contrast>1e-3 {tint[i]=gain[i]>0?math.pow(gain[i],gamma/contrast):0}
-    }
-    return
+grade_power :: proc(contrast,gamma,gain:f64) -> (tint,power:f64) {
+    g:=max(gamma,0.01)
+    power=contrast/g
+    if power<=1e-3 || gain<=0 {return gain>0?1:0,power}
+    return math.pow(gain*math.pow(0.18,1/g-1),1/power),power
 }
 
 // A ColorGrade material the level wrote, by its parameters.
@@ -440,7 +425,7 @@ post_process_add :: proc(c:^Context,a:int,lens:=false) -> (p:Post_Process,made:b
 
 @(private)
 grade_setting :: proc(setting:string) -> bool {
-    for g in GRADE_PARAMETERS {if g[1]==setting {return true}}
+    for name in GRADE_SETTINGS {if name==setting {return true}}
     return false
 }
 

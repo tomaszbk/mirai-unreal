@@ -383,7 +383,6 @@ geometry_build :: proc(c:^Context,name:string,materials:[]umesh.Material_Slot,ge
         }
         // A runtime material override may need UV1 even if the default material only reads UV0.
         if uvs[i][0]==0 && uvs[i][1]<0 && geometry.uv_count>1 {uvs[i][1]=1}
-        builder.has_uv1||=uvs[i][1]>=0
         slots[i]=importer.builder_slot(&builder,id,label,row) or_return
     }
     // The sections that do not flutter where others do, which keep their

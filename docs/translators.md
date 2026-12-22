@@ -168,26 +168,26 @@ Bridges `unreal` with Mirai's `cloth` plugin (`automatic: true`, editor-only).
 ## Spline meshes (`unreal_shapes`)
 
 A `SplineMeshComponent` is the entity of a `StaticMeshComponent` (its mesh and the materials of
-its slots) with a `Bend` of `shapes` (`spline_bend`), which draws the same shape: the curve of its
-`SplineParams` (`level.spline_mesh_of`) and its `SplineUpDir` in Mirai's space, positions,
-tangents, offsets and `SplineBoundaryMin` and `Max` in metres, roll and scale as they are,
-`bSmoothInterpRollScale` as `smooth`. Its `ForwardAxis` gives the axis of the mesh along the curve
-and the one along its up, both as the import turns Unreal's: X is -Z and Y, Y is X and -Z, Z is Y
-and X. It collides where its `BodyInstance` does, as above but with `NoCollision` when it stores
-none (the profile of a spline mesh), with an `External` collider: the child of the `Bend`
-collides with the collision of its mesh bent. Without the bridge a spline mesh is left out with a
-warning that names `shapes`. Mirrored scales reverse the winding of the shared mesh, so the
-bridge reports them and leaves that mesh straight.
+its slots) with a `Spline` and a `Spline_Mesh` of `shapes` (`spline_laid`), which lays the mesh
+along the same curve. The curve of its `SplineParams` (`level.spline_mesh_of`) becomes the fewest
+points that keep within 5 mm of it; its offsets move them, and its roll over `SplineUpDir`
+(eased by `bSmoothInterpRollScale`) becomes their roll over the vertical. Its `ForwardAxis` gives
+the axis of the mesh along the curve and the one along its up, both as the import turns Unreal's:
+X is -Z and Y, Y is X and -Z, Z is Y and X. It collides where its `BodyInstance` does, as above
+but with `NoCollision` when it stores none (the profile of a spline mesh), with an `External`
+collider: each copy collides with its bent mesh. Without the bridge a spline mesh is left out with
+a warning that names `shapes`.
+
+Unreal stretches one copy of the mesh over the curve; Mirai lays as many as fit, each near its own
+length. A mesh stretched across the curve is laid at the mean of its scales, one that is mirrored
+as it is, and `SplineBoundaryMin` and `Max` are not read: each of the three is a warning.
 
 ## Fog (`unreal_fog`)
 
 `ExponentialHeightFog` is a fog in the box of what the level shows (the bounds of its actors),
 since a Mirai fog fills a bounded `Volume` and the haze past it is the air of the `Sky`. Its
-`base` is the bottom of the level's landscape when it lies under the actor, else the actor's
-height, with Unreal's density there: over it it thins by its falloff, under it it holds
-(Unreal's grows without end, a warning), so a view on the ground sees Unreal's density. Its
-`SecondFogData` is another one in the same box from the actor raised by the offset, its base
-taken the same way. Unreal draws only
+density is Unreal's at the bottom of that box, from where both thin alike by its falloff. Its
+`SecondFogData` is another one in the same box, from the actor raised by the offset. Unreal draws only
 the first of a scene, and the others are a warning.
 
 - When `bEnableVolumetricFog` is set, the fog translates directly to Mirai's volumetric medium:
@@ -293,9 +293,8 @@ which uses `shaders/unreal_noise.slang`.
   one, else Mirai's default; a mesh keeps its blend and warns. A texture parameter of motion vectors
   (`motionvec`, `flipbookmotion` in its name) is `flipbook_motion`, a `.tex` of two linear channels,
   with the `motion` strength parameter as `flipbook_motion_scale` (a warning without it), on a
-  flipbook whose sub-images blend (`bSubImageBlend`, a Cascade `_Blend` interpolation). A Niagara
-  sprite's `Custom` cutout is its `cutout`; non-uniform sprite/mesh sizes go into
-  `scale`, ribbon `TilingLength` into `ribbon_tile`, mesh facing into `facing`, and up to
+  flipbook whose sub-images blend (`bSubImageBlend`, a Cascade `_Blend` interpolation). Non-uniform
+  sprite/mesh sizes go into `scale`, ribbon `TilingLength` into `ribbon_tile`, mesh facing into `facing`, and up to
   `PARTICLE_MESHES` meshes are imported. What Mirai lacks (modules, renderers, approximated lights)
   is an emitter warning. The `DynamicMaterialParameter` (and `1` to `3`) stored by the particles of
   a compiled emitter are the data `render` gives the material of its sprites, the index of each

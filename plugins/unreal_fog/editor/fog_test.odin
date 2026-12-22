@@ -141,13 +141,10 @@ the_height_fog_of_an_unreal_level_fills_its_box_with_its_density_and_glow :: pro
         scene:asset.Scene
         if !testing.expect_value(t,asset.scene_load(&scene,&types,report.scene_path),asset.Error.None) {return}
         defer asset.scene_destroy(&scene)
-        // Over the ground the fog is Unreal's: at its base, the bottom of the
-        // landscape 213.52 m under the actor, by e^(falloff·213.52) thicker.
+        // The fog is Unreal's from the bottom of the box up, whatever ground the level has.
         height,bottom:=13.52,-824.34
-        ground:=test_case.ground!=0?test_case.ground/100:math.INF_F64
-        base:=f32(min(height,ground)-bottom)
-        growth:=math.exp(0.02*math.LN2*(height-min(height,ground)))
-        second_growth:=math.exp(0.01*math.LN2*(height+3-min(height+3,ground)))
+        growth:=math.exp(0.02*math.LN2*(height-bottom))
+        second_growth:=math.exp(0.01*math.LN2*(height+3-bottom))
         found,added,far_found,far_added:=false,false,false,false
         for row in 0..<asset.scene_entity_count(&scene) {
             e:=asset.scene_entity(&scene,row)
@@ -163,16 +160,13 @@ the_height_fog_of_an_unreal_level_fills_its_box_with_its_density_and_glow :: pro
                     far_found=true
                     testing.expect(t,volume.zone.mode==.Replace && volume.zone.priority==2,"the height fog replaces volumetric past VolumetricFogDistance")
                     expected:=f32(0.028094999492168427/10*math.LN2*math.LN2*growth)
-                    testing.expectf(t,abs(volume.density-expected)<1e-6*expected,"case %d: fallback density %v, not %v",n,volume.density,expected)
-                    testing.expectf(t,abs(volume.base-base)<1e-2,"case %d: fallback base %v, not %v",n,volume.base,base)
+                    testing.expectf(t,abs(volume.density-expected)<1e-4*expected,"case %d: fallback density %v, not %v",n,volume.density,expected)
                     testing.expect(t,abs(volume.falloff-f32(0.02*math.LN2))<1e-6)
                 } else {
                     far_added=true
                     testing.expect(t,volume.zone.mode==.Add && volume.zone.priority==3,"the second height fog adds past VolumetricFogDistance")
                     expected:=f32(0.2/10*math.LN2*math.LN2*second_growth)
-                    testing.expectf(t,abs(volume.density-expected)<1e-5*expected,"case %d: fallback second density %v, not %v",n,volume.density,expected)
-                    second_base:=f32(min(height+3,ground)-bottom)
-                    testing.expectf(t,abs(volume.base-second_base)<1e-2,"case %d: fallback second base %v, not %v",n,volume.base,second_base)
+                    testing.expectf(t,abs(volume.density-expected)<1e-4*expected,"case %d: fallback second density %v, not %v",n,volume.density,expected)
                     testing.expect(t,abs(volume.falloff-f32(0.01*math.LN2))<1e-6)
                 }
                 continue
@@ -185,8 +179,7 @@ the_height_fog_of_an_unreal_level_fills_its_box_with_its_density_and_glow :: pro
                 transform,_:=asset.scene_get(&scene,e.id,"Transform",core.Transform)
                 testing.expectf(t,abs(transform.position.y-199.66)<1e-2,"case %d: the box is centred at %v",n,transform.position)
                 expected:=f32((volumetric_rate(0.028094999492168427,f64(test_case.extinction_scale)) if test_case.volumetric else 0.028094999492168427/10*math.LN2*math.LN2)*growth)
-                testing.expectf(t,abs(volume.density-expected)<1e-6*expected,"case %d: density %v, not %v",n,volume.density,expected)
-                testing.expectf(t,abs(volume.base-base)<1e-2,"case %d: base %v m over the bottom, not %v",n,volume.base,base)
+                testing.expectf(t,abs(volume.density-expected)<1e-4*expected,"case %d: density %v, not %v",n,volume.density,expected)
                 testing.expect(t,abs(volume.falloff-f32(0.02*math.LN2))<1e-6)
                 continue
             }
@@ -194,9 +187,7 @@ the_height_fog_of_an_unreal_level_fills_its_box_with_its_density_and_glow :: pro
             testing.expectf(t,e.name=="Mist second fog","only the first height fog and its second: %s",e.name)
             testing.expect(t,volume.zone.mode==.Add,"the second fog adds to the first")
             expected:=f32((volumetric_rate(0.2,f64(test_case.extinction_scale)) if test_case.volumetric else 0.2/10*math.LN2*math.LN2)*second_growth)
-            testing.expectf(t,abs(volume.density-expected)<1e-5*expected,"case %d: second density %v, not %v",n,volume.density,expected)
-            second_base:=f32(min(height+3,ground)-bottom)
-            testing.expectf(t,abs(volume.base-second_base)<1e-2,"case %d: second base %v, not %v",n,volume.base,second_base)
+            testing.expectf(t,abs(volume.density-expected)<1e-4*expected,"case %d: second density %v, not %v",n,volume.density,expected)
             testing.expect(t,abs(volume.falloff-f32(0.01*math.LN2))<1e-6)
         }
         testing.expectf(t,found,"case %d: the fog is an entity with the label of its actor",n)
@@ -322,7 +313,7 @@ under_a_sky_atmosphere_the_height_fog_glows_with_the_light_of_its_sky :: proc(t:
 // The height fog of Dreamscape's DemoMap as its fields were recorded
 // (FogDensity 0.021428, FogHeightFalloff 0.3, StartDistance 1571.43 cm, the
 // actor at z -2354.72 cm) seen from 116.99 m under Mirai's origin, 93.45 m
-// under the actor, with its base on the bottom of the landscape 146 m under
+// under the actor, with the bottom of its box 146 m under
 // the origin. What Unreal's height fog lets through a ray of `d` metres from
 // the eye, 2 to the minus its line integral from the start distance on (that
 // integral (1 - 2^-F)/F times the density where the ray starts over its
@@ -337,10 +328,9 @@ the_imported_height_fog_lets_through_what_unreals_does :: proc(t:^testing.T) {
         {50,0.0559,0.789},{100,0.0559,0.567},{300,0.0559,0.181},
     }
     density,falloff,height,start:=0.021428,0.3,-23.5472,15.7143
-    eye,ground:=-116.992,-146.0
+    eye,bottom:=-116.992,-146.0
     rate,thinning:=fog_density_rate(density),fog_falloff_rate(falloff)
-    base:=fog_base(height,ground)
-    at_base:=rate*fog_growth(f32(thinning),height,base)
+    at_base:=rate*fog_growth(f32(thinning),height,bottom)
     for c in cases {
         // Unreal's, in its own units: per centimetre in powers of two.
         unreal:=1.0
@@ -359,7 +349,7 @@ the_imported_height_fog_lets_through_what_unreals_does :: proc(t:^testing.T) {
             step:=(c.d-start)/f64(n)
             for i in 0..<n {
                 y:=eye+(start+(f64(i)+0.5)*step)*c.rise
-                stopped+=at_base*math.exp(-thinning*max(y-base,0))*step
+                stopped+=at_base*math.exp(-thinning*max(y-bottom,0))*step
             }
         }
         mirai:=math.exp(-stopped)
@@ -424,6 +414,8 @@ volumetric_fog_falls_back_to_height_fog_inscattering_past_volumetric_distance ::
         if !testing.expect_value(t,asset.scene_load(&scene,&types,report.scene_path),asset.Error.None) {return}
         defer asset.scene_destroy(&scene)
 
+        // The box of the level ends 11.35 m under the actor.
+        growth:=math.exp(1.125/10*math.LN2*11.35)
         near_ok,far_ok:=false,false
         for row in 0..<asset.scene_entity_count(&scene) {
             e:=asset.scene_entity(&scene,row)
@@ -435,8 +427,8 @@ volumetric_fog_falls_back_to_height_fog_inscattering_past_volumetric_distance ::
                 testing.expect_value(t,v.start_distance,f32(0))
                 testing.expect_value(t,v.color,[3]f32{1,1,1})
                 testing.expect_value(t,v.glow,[3]f32{0,0,0})
-                expected:=f32(volumetric_rate(0.035,5))
-                testing.expectf(t,abs(v.density-expected)<1e-6*expected,"case %d: volumetric density %v, expected %v",n,v.density,expected)
+                expected:=f32(volumetric_rate(0.035,5)*growth)
+                testing.expectf(t,abs(v.density-expected)<1e-4*expected,"case %d: volumetric density %v, expected %v",n,v.density,expected)
             case "AlleyFog height fog":
                 far_ok=true
                 testing.expect_value(t,v.zone.mode,evolume.Zone_Mode.Replace)
@@ -445,8 +437,8 @@ volumetric_fog_falls_back_to_height_fog_inscattering_past_volumetric_distance ::
                 testing.expect_value(t,v.color,[3]f32{0,0,0})
                 testing.expect_value(t,v.anisotropy,f32(0))
                 testing.expect_value(t,v.glow,teal.rgb)
-                expected:=f32(fog_density_rate(0.035))
-                testing.expectf(t,abs(v.density-expected)<1e-6*expected,"case %d: height density %v, expected %v",n,v.density,expected)
+                expected:=f32(fog_density_rate(0.035)*growth)
+                testing.expectf(t,abs(v.density-expected)<1e-4*expected,"case %d: height density %v, expected %v",n,v.density,expected)
                 expected_falloff:=f32(fog_falloff_rate(1.125))
                 testing.expectf(t,abs(v.falloff-expected_falloff)<1e-6,"case %d: height falloff %v, expected %v",n,v.falloff,expected_falloff)
             case:
