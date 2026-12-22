@@ -233,8 +233,9 @@ a_mesh_holds_the_uv_sets_the_material_of_each_slot_reads :: proc(t:^testing.T) {
     }
     // Set 0 has u 0 or 1, set 1 u 0.75 and set 2 u 0.25.
     cases:=[]Case{
-        {"third",3,{2,-1,-1},0.25,0.25,false,false},
-        {"clamped",2,{2,-1,-1},0.75,0.75,false,false},
+        {"static",2,{0,-1,-1},-1,0.75,true,false},
+        {"third",3,{2,-1,-1},0.25,0.25,true,false},
+        {"clamped",2,{2,-1,-1},0.75,0.75,true,false},
         {"past",3,{0,2,1},-1,0.25,true,true},
     }
     pixels:=make([]u8,4*4*4,context.temp_allocator)
@@ -259,7 +260,7 @@ a_mesh_holds_the_uv_sets_the_material_of_each_slot_reads :: proc(t:^testing.T) {
         defer importer.model_destroy(&model)
         if !testing.expect_value(t,len(model.meshes),1) {continue}
         mesh:=&model.meshes[0]
-        testing.expectf(t,(.Has_Uv1 in mesh.flags)==c.has_uv1,"%s: uv1 only where a material reads a second set",c.name)
+        testing.expectf(t,(.Has_Uv1 in mesh.flags)==c.has_uv1,"%s: UV1 preserved for material overrides",c.name)
         for i in 0..<len(mesh.indices)/3 {
             for corner in importer.mesh_triangle(mesh,i) {
                 if corner.material!=0 {
