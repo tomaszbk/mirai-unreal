@@ -528,7 +528,7 @@ sky_write :: proc(lib:^material.Library,path:string,below:[4]f32,outputs:^import
         if lock!=nil {sync.mutex_lock(lock)}
         defer if lock!=nil {sync.mutex_unlock(lock)}
         lib.worker=options.worker
-        builder_room(b)
+        if shared!=nil {builder_room(shared)}
         cube:=source_texture(b,path)
         decoded:=source_decoded(b,path,cube,decoder)
         notes:=make([]string,len(b.warnings),scratch)
@@ -620,7 +620,7 @@ materials_write :: proc(
     lib.worker=options.worker
     held:=lock
     defer if held!=nil {sync.mutex_unlock(held)}
-    builder_room(b)
+    if shared!=nil {builder_room(shared)}
     for &t,i in translated {
         built[i]=material_build(b,&t,decoder)
         if t.program.name!="" {
