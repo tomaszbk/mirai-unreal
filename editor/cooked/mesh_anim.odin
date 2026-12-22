@@ -1,6 +1,7 @@
 package cooked
 
 import "core:encoding/json"
+import "core:math"
 import "core:math/linalg"
 import "core:mem"
 import "core:slice"
@@ -9,7 +10,7 @@ import "mirai:asset"
 
 // Converts `ue5parse` cooked mesh/rig sockets (from glTF `extras.socket` /
 // node extras or socket JSON) and cooked animation events (`ue5parse events`
-// JSON: Notifies, NotifyStates, SyncMarkers, Sections) into Mirai-ready
+// JSON) into Mirai-ready
 // right-handed (+Y up, -Z forward, metres) structures.
 
 Cooked_Socket :: struct {
@@ -23,9 +24,12 @@ Cooked_Socket :: struct {
 Cooked_Anim_Notify :: struct {
     name:string,
     class:string,
-    time:f32,     // seconds
-    duration:f32, // 0 for point notifies, >0 for AnimNotifyState spans
-    track:string,
+    state:bool,
+    time:f32,         // authored clip seconds, before the trigger offset
+    trigger_time,end_trigger_time:f32,
+    start,end,duration:f32,
+    track:int,
+    properties:json.Object,
 }
 
 Cooked_Anim_Sync :: struct {
@@ -35,7 +39,7 @@ Cooked_Anim_Sync :: struct {
 
 Cooked_Anim_Section :: struct {
     name:string,
-    start:f32, // seconds
+    start,end:f32, // seconds
     next:string,
 }
 
@@ -46,6 +50,7 @@ Cooked_Anim_Events :: struct {
     notifies:[]Cooked_Anim_Notify,
     sync_markers:[]Cooked_Anim_Sync,
     sections:[]Cooked_Anim_Section,
+    source:json.Value, // owns the strings and property objects
 }
 
 // Parses sockets from either a glTF JSON document (reading `nodes[].extras.socket`
@@ -147,87 +152,104 @@ parse_ue_socket_array :: proc(arr:json.Array,out:^[dynamic]Cooked_Socket,allocat
     }
 }
 
-// Parses `ue5parse events` JSON (Notifies, NotifyStates, SyncMarkers, Sections).
-cooked_anim_events_parse :: proc(json_text:string,allocator:=context.allocator) -> (ev:Cooked_Anim_Events,err:Maybe(Error)) {
-    root,perr:=parse_json(json_text,context.temp_allocator)
-    if perr!=nil {return {},perr}
+// A montage and a sequence can omit different empty arrays.
+cooked_anim_events_parse :: proc(
+    json_text:string,allocator:=context.allocator,
+) -> (ev:Cooked_Anim_Events,err:Maybe(Error)) {
+    root,perr:=json.parse_string(json_text,parse_integers=true,allocator=allocator)
+    if perr!=.None {return {},Error{"anim_events","malformed JSON"}}
+    data:=Cooked_Anim_Events{source=root}
+    defer if err!=nil {cooked_anim_events_destroy(&data,allocator)}
     obj,ok:=json_obj(root)
-    if !ok {return {},Error{"anim_events","root JSON value must be an object"}}
-
-    ev.name=strings.clone(json_str(obj["Name"]),allocator)
-    ev.length,_=json_f32(obj["SequenceLength"],0)
-    if ev.length==0 {ev.length,_=json_f32(obj["Length"],0)}
-    ev.rate_scale,_=json_f32(obj["RateScale"],1)
-
-    notifies:=make([dynamic]Cooked_Anim_Notify,allocator)
-    if arr,has:=json_arr(obj["Notifies"]);has {
-        for item in arr {
-            nobj,nok:=json_obj(item)
-            if !nok {continue}
-            t,_:=json_f32(nobj["Time"],0)
-            if t==0 {t,_=json_f32(nobj["TriggerTime"],0)}
-            dur,_:=json_f32(nobj["Duration"],0)
-            append(&notifies,Cooked_Anim_Notify{
-                name=strings.clone(json_str(nobj["Name"],json_str(nobj["NotifyName"])),allocator),
-                class=strings.clone(json_str(nobj["Class"],json_str(nobj["Type"])),allocator),
-                time=max(t,0),
-                duration=max(dur,0),
-                track=strings.clone(json_str(nobj["Track"]),allocator),
-            })
+    if !ok {return {},Error{"anim_events","expected an object"}}
+    data.name=json_str(obj["asset"])
+    data.length,_=json_f32(obj["length"],-1)
+    data.rate_scale=1
+    if rate,has:=obj["rate_scale"];has {
+        data.rate_scale,ok=json_f32(rate)
+        if !ok {return {},Error{"anim_events","invalid rate_scale"}}
+    }
+    if data.name=="" || data.length<0 || math.is_inf(data.length) || math.is_inf(data.rate_scale) {
+        return {},Error{"anim_events","invalid asset, length or rate_scale"}
+    }
+    for key in ([?]string{"notifies","sync_markers","sections"}) {
+        if value,has:=obj[key];has {
+            if _,array:=json_arr(value);!array {return {},Error{"anim_events","expected an array"}}
         }
     }
-    if arr,has:=json_arr(obj["NotifyStates"]);has {
-        for item in arr {
-            nobj,nok:=json_obj(item)
-            if !nok {continue}
-            t,_:=json_f32(nobj["Start"],0)
-            if t==0 {t,_=json_f32(nobj["Time"],0)}
-            dur,_:=json_f32(nobj["Duration"],0)
-            if dur==0 {
-                if end,has_end:=json_f32(nobj["End"],0);has_end && end>t {dur=end-t}
+    notes,_:=json_arr(obj["notifies"])
+    syncs,_:=json_arr(obj["sync_markers"])
+    sections,_:=json_arr(obj["sections"])
+    oom:mem.Allocator_Error
+    data.notifies,oom=make([]Cooked_Anim_Notify,len(notes),allocator)
+    if oom!=nil {return {},Error{"anim_events","out of memory"}}
+    data.sync_markers,oom=make([]Cooked_Anim_Sync,len(syncs),allocator)
+    if oom!=nil {return {},Error{"anim_events","out of memory"}}
+    data.sections,oom=make([]Cooked_Anim_Section,len(sections),allocator)
+    if oom!=nil {return {},Error{"anim_events","out of memory"}}
+    for item,i in notes {
+        row,_:=json_obj(item)
+        n:=&data.notifies[i]
+        n.name=json_str(row["name"])
+        n.class=json_str(row["class"])
+        n.time,_=json_f32(row["time"],-1)
+        n.trigger_time=n.time
+        if v,has:=row["trigger_time"];has {
+            value,valid:=json_f32(v)
+            if !valid {return {},Error{"anim_events","invalid notify trigger"}}
+            n.trigger_time=value
+        }
+        n.properties,_=json_obj(row["properties"])
+        track,integer:=row["track"].(json.Integer)
+        n.track=int(track)
+        state,flag:=row["state"].(json.Boolean)
+        n.state=state
+        if !flag || !integer || track<0 || n.time<0 || math.is_inf(n.time) ||
+           math.is_inf(n.trigger_time) || n.name=="" {
+            return {},Error{"anim_events","invalid notify"}
+        }
+        if n.state {
+            n.start,_=json_f32(row["start"],-1)
+            n.end,_=json_f32(row["end"],-1)
+            n.duration=n.end-n.start
+            if duration,has:=row["duration"];has {n.duration,_=json_f32(duration,-1)}
+            if n.start<0 || n.end<n.start || n.duration<0 || math.is_inf(n.end) ||
+               abs(n.start+n.duration-n.end)>1e-5*max(1,n.end) {
+                return {},Error{"anim_events","invalid notify span"}
             }
-            append(&notifies,Cooked_Anim_Notify{
-                name=strings.clone(json_str(nobj["Name"],json_str(nobj["NotifyName"])),allocator),
-                class=strings.clone(json_str(nobj["Class"],json_str(nobj["Type"])),allocator),
-                time=max(t,0),
-                duration=max(dur,0),
-                track=strings.clone(json_str(nobj["Track"]),allocator),
-            })
+        }
+        n.end_trigger_time=n.trigger_time+n.duration
+        if v,has:=row["end_trigger_time"];has {
+            value,valid:=json_f32(v)
+            if !valid {return {},Error{"anim_events","invalid notify end trigger"}}
+            n.end_trigger_time=value
+        }
+        if math.is_inf(n.end_trigger_time) || n.end_trigger_time<n.trigger_time ||
+           (!n.state && n.end_trigger_time!=n.trigger_time) {
+            return {},Error{"anim_events","invalid notify trigger span"}
         }
     }
-
-    syncs:=make([dynamic]Cooked_Anim_Sync,allocator)
-    if arr,has:=json_arr(obj["SyncMarkers"]);has {
-        for item in arr {
-            sobj,sok:=json_obj(item)
-            if !sok {continue}
-            t,_:=json_f32(sobj["Time"],0)
-            append(&syncs,Cooked_Anim_Sync{
-                name=strings.clone(json_str(sobj["Name"],json_str(sobj["MarkerName"])),allocator),
-                time=max(t,0),
-            })
+    for item,i in syncs {
+        row,_:=json_obj(item)
+        sm:=&data.sync_markers[i]
+        sm.name=json_str(row["name"])
+        sm.time,_=json_f32(row["time"],-1)
+        if sm.name=="" || sm.time<0 || math.is_inf(sm.time) {
+            return {},Error{"anim_events","invalid sync marker"}
         }
     }
-
-    sections:=make([dynamic]Cooked_Anim_Section,allocator)
-    if arr,has:=json_arr(obj["Sections"]);has {
-        for item in arr {
-            sobj,sok:=json_obj(item)
-            if !sok {continue}
-            t,_:=json_f32(sobj["Start"],0)
-            if t==0 {t,_=json_f32(sobj["Time"],0)}
-            append(&sections,Cooked_Anim_Section{
-                name=strings.clone(json_str(sobj["Name"],json_str(sobj["SectionName"])),allocator),
-                start=max(t,0),
-                next=strings.clone(json_str(sobj["NextSectionName"],json_str(sobj["Next"])),allocator),
-            })
+    for item,i in sections {
+        row,_:=json_obj(item)
+        sec:=&data.sections[i]
+        sec.name=json_str(row["name"])
+        sec.next=json_str(row["next"])
+        sec.start,_=json_f32(row["start"],-1)
+        sec.end,_=json_f32(row["end"],-1)
+        if sec.name=="" || sec.start<0 || sec.end<sec.start || math.is_inf(sec.end) {
+            return {},Error{"anim_events","invalid section"}
         }
     }
-
-    ev.notifies=notifies[:]
-    ev.sync_markers=syncs[:]
-    ev.sections=sections[:]
-    return ev,nil
+    return data,nil
 }
 
 // Mirrors Mirai's anim.Animation_Event_Kind for clip markers and duration spans
@@ -243,7 +265,7 @@ Cooked_Clip_Event :: struct {
     name:string,
     time:f32, // seconds
     class:string,
-    track:string,
+    track:int,
 }
 
 // Paired start/end point markers (e.g. FortMeleeAnimTrails_On / _Off) mapped
@@ -265,7 +287,7 @@ cooked_anim_markers :: proc(ev:^Cooked_Anim_Events,allocator:=context.allocator)
     for n in ev.notifies {
         if n.name=="" {continue}
         append(&out,asset.Animation_Marker_Desc{
-            time=n.time,
+            time=n.start if n.state else n.time,
             name=strings.clone(n.name,allocator),
             duration=n.duration,
         })
@@ -278,17 +300,12 @@ cooked_anim_markers :: proc(ev:^Cooked_Anim_Events,allocator:=context.allocator)
             duration=0,
         })
     }
-    for sec,i in ev.sections {
+    for sec in ev.sections {
         if sec.name=="" {continue}
-        end_t:=ev.length
-        if i+1<len(ev.sections) && ev.sections[i+1].start>sec.start {
-            end_t=ev.sections[i+1].start
-        }
-        dur:=end_t>sec.start ? end_t-sec.start : 0
         append(&out,asset.Animation_Marker_Desc{
             time=sec.start,
             name=strings.clone(sec.name,allocator),
-            duration=dur,
+            duration=sec.end-sec.start,
         })
     }
     slice.sort_by(out[:],proc(a,b:asset.Animation_Marker_Desc) -> bool {
@@ -304,20 +321,20 @@ cooked_anim_timeline_events :: proc(ev:^Cooked_Anim_Events,allocator:=context.al
     out:=make([dynamic]Cooked_Clip_Event,allocator)
     for n in ev.notifies {
         if n.name=="" {continue}
-        if n.duration>0 {
+        if n.state && n.duration>0 {
             append(&out,Cooked_Clip_Event{
                 kind=.Span_Begin,
                 name=strings.clone(n.name,allocator),
-                time=n.time,
+                time=n.start,
                 class=strings.clone(n.class,allocator),
-                track=strings.clone(n.track,allocator),
+                track=n.track,
             })
             append(&out,Cooked_Clip_Event{
                 kind=.Span_End,
                 name=strings.clone(n.name,allocator),
-                time=n.time+n.duration,
+                time=n.end,
                 class=strings.clone(n.class,allocator),
-                track=strings.clone(n.track,allocator),
+                track=n.track,
             })
         } else {
             append(&out,Cooked_Clip_Event{
@@ -325,7 +342,7 @@ cooked_anim_timeline_events :: proc(ev:^Cooked_Anim_Events,allocator:=context.al
                 name=strings.clone(n.name,allocator),
                 time=n.time,
                 class=strings.clone(n.class,allocator),
-                track=strings.clone(n.track,allocator),
+                track=n.track,
             })
         }
     }
@@ -357,19 +374,9 @@ cooked_sockets_destroy :: proc(sockets:[]Cooked_Socket,allocator:=context.alloca
 
 // Frees all allocations owned by a Cooked_Anim_Events produced with `allocator`.
 cooked_anim_events_destroy :: proc(ev:^Cooked_Anim_Events,allocator:=context.allocator) {
-    delete(ev.name,allocator)
-    for n in ev.notifies {
-        delete(n.name,allocator)
-        delete(n.class,allocator)
-        delete(n.track,allocator)
-    }
+    json.destroy_value(ev.source,allocator)
     delete(ev.notifies,allocator)
-    for sm in ev.sync_markers {delete(sm.name,allocator)}
     delete(ev.sync_markers,allocator)
-    for sec in ev.sections {
-        delete(sec.name,allocator)
-        delete(sec.next,allocator)
-    }
     delete(ev.sections,allocator)
     ev^={}
 }
@@ -385,7 +392,6 @@ cooked_anim_timeline_events_destroy :: proc(events:[]Cooked_Clip_Event,allocator
     for e in events {
         delete(e.name,allocator)
         delete(e.class,allocator)
-        delete(e.track,allocator)
     }
     delete(events,allocator)
 }
@@ -419,7 +425,7 @@ cooked_anim_paired_spans :: proc(ev:^Cooked_Anim_Events,allocator:=context.alloc
     for ea in entries {
         i:=ea.idx
         a:=ev.notifies[i]
-        if a.duration>0 || a.name=="" {continue}
+        if a.state || a.name=="" {continue}
         for pair in PAIRS {
             if !strings.has_suffix(a.name,pair[0]) {continue}
             base:=a.name[:len(a.name)-len(pair[0])]
@@ -430,7 +436,7 @@ cooked_anim_paired_spans :: proc(ev:^Cooked_Anim_Events,allocator:=context.alloc
                 j:=eb.idx
                 if j==i || used_end[j] {continue}
                 b:=ev.notifies[j]
-                if b.duration>0 || b.time<a.time || b.name!=want_end {continue}
+                if b.state || b.time<a.time || b.name!=want_end {continue}
                 if best_j<0 || b.time<best_time {
                     best_j=j
                     best_time=b.time
