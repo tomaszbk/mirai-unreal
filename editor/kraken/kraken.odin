@@ -3,8 +3,8 @@ package kraken
 import "base:intrinsics"
 import "core:mem"
 
-// Decoder of the Oodle LZ streams Unreal writes: Kraken, the compressor of
-// editor payloads, Mermaid and Selkie (one format) and Leviathan. This package is
+// Decoder of the Oodle LZ streams Unreal writes: LZB16, Kraken,
+// Mermaid and Selkie (one format) and Leviathan. This package is
 // GPL-3.0-or-later (LICENSE), derived from ooz; the rest of the plugin is not. A stream is
 // a run of 256 KiB blocks; each block is split into 128 KiB chunks of
 // entropy-coded literals and LZ matches whose offsets may reach back into
@@ -22,6 +22,7 @@ Error :: enum u8 {
 // Arrays nested in others: the parts of a multi-array and the entropy-coded front of an RLE array.
 @(private) TEMP_SIZE :: 0x80000
 
+@(private) LZB16 :: 2
 @(private) KRAKEN :: 6
 @(private) MERMAID :: 10 // Selkie too
 @(private) LEVIATHAN :: 12
@@ -91,7 +92,7 @@ own_decode :: proc(decoder:^Decoder,source,destination:[]u8) -> Error {
         compressor:=b1&0x7f
         at+=2
         switch compressor {
-        case KRAKEN,MERMAID,LEVIATHAN:
+        case LZB16,KRAKEN,MERMAID,LEVIATHAN:
         case 5,11:return .Unsupported // LZNA and BitKnit
         case:return .Malformed
         }
@@ -104,52 +105,58 @@ own_decode :: proc(decoder:^Decoder,source,destination:[]u8) -> Error {
             o+=size
             continue
         }
-        // Quantum header: 18 bits of compressed size minus one, or all ones and
-        // a kind: 0 repeats earlier output, 1 fills with a byte, 2 is stored.
-        if len(source)-at<3 {return .Truncated}
-        header:=int(source[at])<<16|int(source[at+1])<<8|int(source[at+2])
-        packed:=header&0x3ffff
-        at+=3
-        if packed==0x3ffff {
-            switch header>>18 {
-            case 0:
-                distance:=whole_match_distance(source,&at) or_return
-                if distance<=1 || distance>o {return .Malformed}
-                for i in 0..<size {block[i]=destination[o-distance+i]}
-            case 1:
-                if len(source)-at<1 {return .Truncated}
-                for &value in block {value=source[at]}
-                at+=1
-            case 2:
-                if checksums {at+=3}
-                if len(source)-at<size {return .Truncated}
-                copy(block,source[at:at+size])
-                at+=size
-            case:
-                return .Malformed
-            }
-            o+=size
-            continue
+        // LZB16 splits a block into 16 KiB quanta with two-byte headers.
+        limit:=o+size
+        for o<limit {
+            n:=min(1<<14,limit-o) if compressor==LZB16 else size
+            used:=decode_quantum(decoder,source[at:],destination,o,n,int(compressor),checksums) or_return
+            at+=used
+            o+=n
         }
-        packed+=1
-        if checksums {
-            if len(source)-at<3 {return .Truncated}
-            at+=3
-        }
-        if len(source)-at<packed {return .Truncated}
-        if packed>size {return .Malformed}
-        body:=source[at:at+packed]
-        if packed==size {
-            copy(block,body)
-        } else {
-            used:=quantum_decode(decoder,body,destination,o,size,int(compressor)) or_return
-            if used!=packed {return .Malformed}
-        }
-        at+=packed
-        o+=size
     }
     if at!=len(source) {return .Malformed}
     return .None
+}
+
+@(private)
+decode_quantum :: proc(d:^Decoder,src,dst:[]u8,start,size,codec:int,crc:bool) -> (used:int,err:Error) {
+    header_bytes,bits:=3,uint(18)
+    if codec==LZB16 {header_bytes,bits=2,14}
+    if len(src)<header_bytes {return 0,.Truncated}
+    header:=0
+    for b in src[:header_bytes] {header=header<<8|int(b)}
+    at:=header_bytes
+    mask:=(1<<bits)-1
+    packed:=(header&mask)+1
+    out:=dst[start:][:size]
+    if packed==mask+1 {
+        switch header>>bits {
+        case 0:
+            distance:=whole_match_distance(src,&at) or_return
+            if distance<=1 || distance>start {return 0,.Malformed}
+            for i in 0..<size {out[i]=dst[start-distance+i]}
+            return at,nil
+        case 1:
+            if at>=len(src) {return 0,.Truncated}
+            for &b in out {b=src[at]}
+            return at+1,nil
+        case 2:packed=size
+        case:return 0,.Malformed
+        }
+    }
+    if crc {at+=3}
+    if len(src)-at<packed {return 0,.Truncated}
+    if packed>size {return 0,.Malformed}
+    body:=src[at:][:packed]
+    if packed==size {
+        copy(out,body)
+    } else if codec==LZB16 {
+        lzb16(body,dst,start,start+size) or_return
+    } else {
+        read:=quantum_decode(d,body,dst,start,size,codec) or_return
+        if read!=packed {return 0,.Malformed}
+    }
+    return at+packed,nil
 }
 
 // Distance minus one: a big-endian word of 15 bits when its top bit is set,
