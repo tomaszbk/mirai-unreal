@@ -855,7 +855,7 @@ Niagara_Op :: enum u8 {
     Input_Noadvance_Int,Input_Noadvance_Half,Output_Float,Output_Int,Output_Half,Acquire_Index,
     External_Call,Exec_Index,Noise2d,Noise3d,Enter_Stat_Scope,Exit_Stat_Scope,Update_Id,Acquire_Id,
     Half_To_Float,Fasi,Iasf,
-    // Merged VectorVM2 / Fortnite opcodes (98..178).
+    // Merged VectorVM2 opcodes (98..178).
     Exec_Indexf,Exec_Index_Addi,
     Cmplt_Select,Cmple_Select,Cmpeq_Select,Cmplti_Select,Cmplei_Select,Cmpeqi_Select,
     Cmplt_Logic_And,Cmple_Logic_And,Cmpgt_Logic_And,Cmpge_Logic_And,Cmpeq_Logic_And,Cmpne_Logic_And,

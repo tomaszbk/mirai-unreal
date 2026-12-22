@@ -335,7 +335,7 @@ vvm2_blob :: proc(bytecode:[]u8,num_temps:u32,const_remap,input_remap,input_offs
     return out[:]
 }
 
-// All 81 merged VectorVM2 / Fortnite opcodes (98..178) decompile through
+// All 81 merged VectorVM2 opcodes (98..178) decompile through
 // ExperimentalContextData into valid HLSL and a Mirai Vfx program.
 @(test)
 niagara_vvm2_all_merged_opcodes_decompile :: proc(t:^testing.T) {
@@ -483,54 +483,52 @@ niagara_vvm2_validation_and_edge_cases :: proc(t:^testing.T) {
     testing.expect(t,strings.contains(text_ok,"0x40000000u"))
     testing.expect(t,strings.contains(text_ok,"Context.Map.Particles.Age = InputDataFloat(0, 3);"))
 
-    // 6. Real cooked VectorVM2 bytecode slice (NS_Katana_Dash SpawnScript_0: exec_indexf, mad_sub1,
-    //    cmplt_select, acquireindex, acquire_id, outputdata_int32, done) + UE6 Golden temp-to-output
-    //    aliasing (mul_mul_same_input: NumTempRegisters=0 writing/reading output reg 6).
+    // 6. A spawn script that takes a slot and gives its particle an ID, and a register that is an
+    //    output and a temporary at once (NumTempRegisters=0).
     attrs_id:=slice.clone([]Niagara_Variable{
         variable("Particles.Position","Vector3f"),
         variable("Particles.Age","NiagaraFloat"),
         variable("Particles.ID","NiagaraID"),
     },context.temp_allocator)
-    katana_lits:=slice.clone([]Niagara_Variable{
+    spawn_lits:=slice.clone([]Niagara_Variable{
         variable("L0","NiagaraFloat",2),variable("L1","NiagaraFloat",3),variable("L2","NiagaraFloat",10),
         variable("L3","NiagaraFloat",0),variable("L4","NiagaraFloat",1),variable("L5","NiagaraFloat",5),
     },context.temp_allocator)
-    // temps [0..56), consts [56..62) -> dwords 160..165, inputs [62..62), outputs [62..63) -> ID.AcquireTag (int reg 1).
-    katana_bc:=[]u8{
-        98, 0,0,                                     // exec_indexf -> r0
-        132, 56,0, 0,0, 57,0, 58,0, 54,0,            // mad_sub1(c0, r0, c1, c2) -> r54
-        100, 54,0, 59,0, 60,0, 61,0, 0,0,            // cmplt_select(r54, c3, c4, c5) -> r0
-        86, 0,0, 0,                                  // acquireindex r0, ds0
-        94, 30,0, 29,0, 0,                           // acquire_id r30, r29, ds0
-        84, 1,0, 29,0, 62,0,                         // outputdata_int32 1, ds0, r29 -> out0
-        0,                                           // done
+    // temps [0..4), consts [4..10) -> dwords 160..165, outputs [10..11) -> ID.AcquireTag (int reg 1).
+    spawn_bc:=[]u8{
+        98, 0,0,                          // exec_indexf -> r0
+        132, 4,0, 0,0, 5,0, 6,0, 1,0,     // mad_sub1(c0, r0, c1, c2) -> r1
+        100, 1,0, 7,0, 8,0, 9,0, 0,0,     // cmplt_select(r1, c3, c4, c5) -> r0
+        86, 0,0, 0,                       // acquireindex r0, ds0
+        94, 2,0, 3,0, 0,                  // acquire_id r2, r3, ds0
+        84, 1,0, 3,0, 10,0,               // outputdata_int32 1, ds0, r3 -> out0
+        0,                                // done
     }
-    ctx_k,ok_k:=niagara_vm2_parse(vvm2_blob(katana_bc,56,{160,161,162,163,164,165},nil,nil,{0},{1},{1}),context.temp_allocator)
+    ctx_k,ok_k:=niagara_vm2_parse(vvm2_blob(spawn_bc,4,{160,161,162,163,164,165},nil,nil,{0},{1},{1}),context.temp_allocator)
     testing.expect(t,ok_k)
-    vm_k:=Niagara_Vm{vvm2=ctx_k,usage=.Spawn,attributes=attrs_id,literals=katana_lits}
+    vm_k:=Niagara_Vm{vvm2=ctx_k,usage=.Spawn,attributes=attrs_id,literals=spawn_lits}
     probs_k:=make([dynamic]string,context.temp_allocator)
     text_k,dec_k:=niagara_vm_hlsl(&vm_k,&probs_k)
-    testing.expectf(t,dec_k && len(probs_k)==0,"real Katana VVM2 slice failed: %v",probs_k[:])
+    testing.expectf(t,dec_k && len(probs_k)==0,"the spawn script failed: %v",probs_k[:])
     testing.expect(t,strings.contains(text_k,"Context.MapSpawn.DataInstance.Alive = (v0 != 0u);"))
-    testing.expect(t,strings.contains(text_k,"Context.MapSpawn.Particles.ID.AcquireTag = asint(v29);"))
+    testing.expect(t,strings.contains(text_k,"Context.MapSpawn.Particles.ID.AcquireTag = asint(v3);"))
 
-    // Exact UE6 Golden Step13/mul_mul_same_input bytes: NumTempRegisters=0, Consts=1, Inputs=2, Outputs=2 (output_base=5).
-    // Note mul writes directly into aliased output register 6 (output_base+1) and outputdata_float reads 6!
-    golden_bc:=[]u8{
-        0x56, 0x00, 0x00, 0x00,
-        0x03, 0x01, 0x00, 0x02, 0x00, 0x06, 0x00,
-        0x53, 0x01, 0x00, 0x06, 0x00, 0x05, 0x00,
-        0x03, 0x01, 0x00, 0x02, 0x00, 0x06, 0x00,
-        0x53, 0x01, 0x00, 0x06, 0x00, 0x06, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    // Consts=1, Inputs=2, Outputs=2 (output_base=5): mul writes output register 6 and outputdata_float reads it.
+    aliased_bc:=[]u8{
+        86, 0,0, 0,
+        u8(Niagara_Op.Mul), 2,0, 1,0, 6,0,
+        u8(Niagara_Op.Output_Float), 1,0, 6,0, 5,0,
+        u8(Niagara_Op.Mul), 1,0, 1,0, 6,0,
+        u8(Niagara_Op.Output_Float), 1,0, 6,0, 6,0,
+        u8(Niagara_Op.Done),
     }
-    golden_in_offsets:=[]u16{0,2,2,2,2,2,2,0}
-    ctx_g,ok_g:=niagara_vm2_parse(vvm2_blob(golden_bc,0,{160},{0,1},golden_in_offsets,{0,0},{0,0},{0,1}),context.temp_allocator)
+    aliased_in_offsets:=[]u16{0,2,2,2,2,2,2,0}
+    ctx_g,ok_g:=niagara_vm2_parse(vvm2_blob(aliased_bc,0,{160},{0,1},aliased_in_offsets,{0,0},{0,0},{0,1}),context.temp_allocator)
     testing.expect(t,ok_g)
-    vm_g:=Niagara_Vm{vvm2=ctx_g,usage=.Update,attributes=attrs,literals=katana_lits}
+    vm_g:=Niagara_Vm{vvm2=ctx_g,usage=.Update,attributes=attrs,literals=spawn_lits}
     probs_g:=make([dynamic]string,context.temp_allocator)
     text_g,dec_g:=niagara_vm_hlsl(&vm_g,&probs_g)
-    testing.expectf(t,dec_g && len(probs_g)==0,"UE6 golden temp-to-output aliasing failed: %v",probs_g[:])
+    testing.expectf(t,dec_g && len(probs_g)==0,"temp-to-output aliasing failed: %v",probs_g[:])
     testing.expect(t,strings.contains(text_g,"OutputDataFloat(0, 0, TmpWriteIndex, Context.Map.Particles.Position.x);"))
     testing.expect(t,strings.contains(text_g,"OutputDataFloat(0, 1, TmpWriteIndex, Context.Map.Particles.Position.y);"))
 

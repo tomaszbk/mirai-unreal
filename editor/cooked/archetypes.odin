@@ -31,7 +31,7 @@ Cooked_Program_Texture :: struct {
 }
 
 // Classifies the canonical archetype from an explicit sidecar `archetype` string
-// or by inspecting shading model, blend mode, and Fortnite/UE parameter signatures.
+// or by inspecting shading model, blend mode, and known parameter signatures.
 cooked_material_detect_archetype :: proc(explicit:string,m:^Cooked_Material) -> Material_Archetype {
     if explicit!="" {
         low:=strings.to_lower(explicit,context.temp_allocator)
@@ -50,7 +50,7 @@ cooked_material_detect_archetype :: proc(explicit:string,m:^Cooked_Material) -> 
             return .Standard_SMR
         }
     }
-    // Auto-detect from shading model and high-signal Fortnite parameter names.
+    // Auto-detect from shading model and high-signal parameter names.
     shading:=short_enum_str(m.shading_model)
     if shading=="MSM_TwoSidedFoliage" || shading=="TwoSidedFoliage" {return .Foliage_3Color}
     if has_vec_any(m.vectors,{"Color1_Base","Color2_Lit","Color3_Shadows","FlowerColorMult"}) ||
@@ -115,7 +115,7 @@ cooked_material_apply_archetype :: proc(m:^Cooked_Material,archetype:Material_Ar
     masks_path:=find_tex_any(m.textures,{"MasksTexture","MaskTexture","Masks","M","SubsurfaceMask","CavityMask","OpacityMask"})
     if masks_path=="" && m.texture_paths[.Mask]!=orm_path {masks_path=m.texture_paths[.Mask]}
 
-    // Distinguish standard ORM (R=AO, G=Roughness, B=Metallic) from Fortnite SpecularMasks
+    // Distinguish standard ORM (R=AO, G=Roughness, B=Metallic) from SpecularMasks
     // (R=Specular, G=Metallic, B=Roughness, or SwizzleRoughnessToGreen: R=Specular, G=Roughness, B=Metallic).
     m.smr_layout=detect_smr_layout(m)
     smr_mode:=f32(m.smr_layout)
@@ -176,7 +176,7 @@ cooked_material_apply_archetype :: proc(m:^Cooked_Material,archetype:Material_Ar
         dt_w:=m.info.diffuse_transmission.weight>0 ? m.info.diffuse_transmission.weight : 0.5
         m.info.diffuse_transmission={weight=clamp(dt_w,0.01,1),color=c2}
         // Mirai masked coverage reads maps.mask.a (Surface programs never decide masked cut-out).
-        // When Fortnite packs leaf cut-out in MasksTexture.R, record mask_alpha_channel = 0 so
+        // When a material packs leaf cut-out in MasksTexture.R, record mask_alpha_channel = 0 so
         // texture import/cooking swizzles R -> A before binding maps.mask.
         opacity_mask_path:=find_tex_any(m.textures,{"OpacityMask","AlphaMask","Opacity"})
         if opacity_mask_path!="" {
@@ -289,7 +289,7 @@ NORMAL_HELPER :: `float3 cooked_normal_gl(Mirai_Surface_Context ctx, uint tex, M
     float3 b = ctx.tangent.w * cross(ctx.vertex_normal, ctx.tangent.xyz);
     return normalize(ctx.tangent.xyz * xy.x + b * xy.y + ctx.vertex_normal * z);
 }
-// Unpacks ORM (mode 0: R=AO, G=Roughness, B=Metallic), Fortnite SpecularMasks
+// Unpacks ORM (mode 0: R=AO, G=Roughness, B=Metallic), SpecularMasks
 // (mode 1: R=Specular, G=Metallic, B=Roughness), or SwizzleRoughnessToGreen
 // (mode 2: R=Specular, G=Roughness, B=Metallic) without channel swaps.
 void cooked_unpack_smr(float4 tex, float mode, out float ao, out float spec, out float rough, out float metal) {
@@ -569,7 +569,7 @@ emit_skin_sss_slang :: proc(name:string,allocator:mem.Allocator) -> string {
 
 // ---- Helpers ------------------------------------------------------------------------
 
-// Distinguishes ORM (R=AO, G=Roughness, B=Metallic) from Fortnite SpecularMasks
+// Distinguishes ORM (R=AO, G=Roughness, B=Metallic) from SpecularMasks
 // (R=Specular, G=Metallic, B=Roughness, or SwizzleRoughnessToGreen: R=Specular, G=Roughness, B=Metallic).
 @(private="file")
 detect_smr_layout :: proc(m:^Cooked_Material) -> SMR_Layout {
@@ -587,10 +587,10 @@ detect_smr_layout :: proc(m:^Cooked_Material) -> SMR_Layout {
     }
     if !has_specular_masks {return .ORM}
     if sw,ok:=find_switch_any(m.switches,{"SwizzleRoughnessToGreen","bSwizzleRoughnessToGreen","RoughnessInGreen"});ok && sw {
-        return .Fortnite_SRM_Green
+        return .Specular_Roughness_Metallic
     }
-    if is_srm_name {return .Fortnite_SRM_Green}
-    return .Fortnite_SMR
+    if is_srm_name {return .Specular_Roughness_Metallic}
+    return .Specular_Metallic_Roughness
 }
 
 @(private)
