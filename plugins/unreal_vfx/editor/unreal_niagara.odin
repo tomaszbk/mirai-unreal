@@ -599,7 +599,6 @@ niagara_renderer :: proc(c:^unreal_scene.Context,info:^effect.Particle_Info,rend
         if images,ok:=vector_of(d,renderer,"SubImageSize");ok {info.flipbook={u32(max(images.x,1)),u32(max(images.y,1))}}
         sort,_:=level.enum_of(d,renderer,"SortMode","None")
         info.sort=sort!="None"
-        info.cutout,info.cutout_count=niagara_sprite_cutout(d,renderer)
         material_set(c,info,renderer,"Material",niagara_sub_image_blend(d,renderer))
     case "NiagaraRibbonRendererProperties":
         if drawn {return false}
@@ -712,19 +711,3 @@ niagara_sub_image_blend :: proc(d:^level.Document,renderer:level.Ref) -> bool {
     return blend
 }
 
-// The cutout of a sprite renderer: the polygon of its Custom CutoutMode
-// (CutoutCustomVertices, in uv). One made from the alpha of a texture or of
-// the material is derived data an editor package does not keep, and only
-// spares overdraw: its sprites draw whole.
-@(private)
-niagara_sprite_cutout :: proc(d:^level.Document,renderer:level.Ref) -> (verts:[effect.PARTICLE_CUTOUT_VERTICES][2]f32,count:u32) {
-    if mode,_:=level.enum_of(d,renderer,"CutoutMode","None");mode!="Custom" {return}
-    f,error:=level.property(d,renderer,"CutoutCustomVertices")
-    if error.code!=.None || f.property==nil || f.origin!=.Authored {return}
-    view,view_error:=unreal.property_array(f.pkg,f.property)
-    if view_error.code!=.None || view.count==0 || view.data.size!=i64(view.count)*8 {return}
-    floats:=property_floats(f.pkg,f.property)
-    points:=make([][2]f32,len(floats)/2,context.temp_allocator)
-    for &point,i in points {point={floats[i*2],floats[i*2+1]}}
-    return sprite_cutout(points)
-}
