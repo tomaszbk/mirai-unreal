@@ -45,8 +45,8 @@ Cooked_Switch :: struct {
 // Channel packing layout of the metallic/roughness/specular mask texture.
 SMR_Layout :: enum u8 {
     ORM,                // R = AO, G = Roughness, B = Metallic (standard glTF/UE ORM)
-    Fortnite_SMR,       // R = Specular, G = Metallic, B = Roughness (Fortnite SpecularMasks default)
-    Fortnite_SRM_Green, // R = Specular, G = Roughness, B = Metallic (SwizzleRoughnessToGreen = true)
+    Specular_Metallic_Roughness,       // R = Specular, G = Metallic, B = Roughness (SpecularMasks default)
+    Specular_Roughness_Metallic, // R = Specular, G = Roughness, B = Metallic (SwizzleRoughnessToGreen = true)
 }
 
 // What the refraction of a material says (ue5parse "Refraction"), given only
@@ -81,7 +81,7 @@ Cooked_Material :: struct {
     archetype:Material_Archetype,
     smr_layout:SMR_Layout,
     // Channel (0=R..3=A) of the source mask texture holding masked opacity cut-out.
-    // Standard Mirai maps.mask reads .A (3); Fortnite MasksTexture stores cut-out in .R (0)
+    // Standard Mirai maps.mask reads .A (3); a MasksTexture stores cut-out in .R (0)
     // and must be swizzled to .A when importing/cooking the mask texture.
     mask_alpha_channel:u8,
     info:asset.Material_Info,
@@ -357,7 +357,7 @@ cooked_material_parse :: proc(json_text:string,allocator:=context.allocator) -> 
     // Map parameter values onto Material_Info. Only what the instance chain sets counts: a
     // master shared by every character or prop declares hundreds of parameters whose defaults
     // say nothing about this material (a derez colour, a tiling of a pattern it does not use).
-    // Color1_Base is the base tint of the leaves of Fortnite's tree master; a trunk of it
+    // Color1_Base is the base tint of the leaves of the tree master; a trunk of it
     // (IsTrunk) inherits the value of its leaves and does not draw with it.
     is_trunk,_:=find_switch(m.switches,"IsTrunk")
     if v,found:=find_vector(m.vectors,{"BaseColor","BaseColorTint","Tint","DiffuseColor","Color","AlbedoTint","Albedo","Color1_Base"});found && !is_trunk {
@@ -471,9 +471,9 @@ cooked_material_parse :: proc(json_text:string,allocator:=context.allocator) -> 
     }
 
     // Classify cooked texture parameter names onto Mirai Material_Map_Kind slots.
-    // On opaque materials, Fortnite multi-channel MasksTexture (AO/Cavity/SSS) belongs
+    // On opaque materials, a multi-channel MasksTexture (AO/Cavity/SSS) belongs
     // only to the Surface program's t_masks slot, not to Mirai's alpha-cutout maps.mask.
-    // A trunk of Fortnite's tree master (switch IsTrunk) draws its Trunk_ textures, not the
+    // A trunk of the tree master (switch IsTrunk) draws its Trunk_ textures, not the
     // leaf ones it inherits.
     if is_trunk {
         for tex in m.textures {

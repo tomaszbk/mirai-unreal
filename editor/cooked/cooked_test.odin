@@ -58,10 +58,10 @@ cooked_material_builds_native_v6_subsurface_and_foliage :: proc(t:^testing.T) {
             testing.expectf(t,abs(cm.info.subsurface.color.x-0.95)<1e-4,"sss color %v",cm.info.subsurface.color)
             testing.expect_value(t,cm.texture_paths[.Base_Color],"/Game/T_Skin_D.T_Skin_D")
             testing.expect_value(t,cm.texture_paths[.Normal],"/Game/T_Skin_N.T_Skin_N")
-            // SpecularMasks MUST classify as Metallic_Roughness (never Mask) with Fortnite_SMR layout.
+            // SpecularMasks MUST classify as Metallic_Roughness (never Mask) with Specular_Metallic_Roughness layout.
             testing.expect_value(t,cm.texture_paths[.Metallic_Roughness],"/Game/T_Skin_S.T_Skin_S")
             testing.expect_value(t,cm.texture_paths[.Mask],"")
-            testing.expect_value(t,cm.smr_layout,SMR_Layout.Fortnite_SMR)
+            testing.expect_value(t,cm.smr_layout,SMR_Layout.Specular_Metallic_Roughness)
         }
         if tc.want_dt {
             testing.expect(t,cm.info.diffuse_transmission.weight>0.5)
@@ -356,7 +356,7 @@ cooked_review_invariants_and_zero_leaks :: proc(t:^testing.T) {
     testing.expect(t,!bad)
     testing.expect_value(t,cm.archetype,Material_Archetype.Standard_SMR)
     testing.expect_value(t,cm.info.subsurface.weight,f32(0))
-    testing.expect_value(t,cm.smr_layout,SMR_Layout.Fortnite_SRM_Green)
+    testing.expect_value(t,cm.smr_layout,SMR_Layout.Specular_Roughness_Metallic)
     testing.expect_value(t,cm.texture_paths[.Metallic_Roughness],"/Game/T_Rock_S")
     testing.expect_value(t,cm.texture_paths[.Mask],"")
     testing.expect(t,strings.contains(cm.program_source,"cooked_unpack_smr("))
@@ -451,8 +451,8 @@ cooked_review_invariants_and_zero_leaks :: proc(t:^testing.T) {
     testing.expect_value(t,sberr,asset.Error.None)
 
     // 3. Long program names stay <= 63 bytes, match info.program verbatim, and never collide.
-    long_a:=`{"name":"MI_VeryLongFortniteMaterialAssetNameThatExceedsMiraiSixtyFourByteLimit_VariantA"}`
-    long_b:=`{"name":"MI_VeryLongFortniteMaterialAssetNameThatExceedsMiraiSixtyFourByteLimit_VariantB"}`
+    long_a:=`{"name":"MI_VeryLongExampleMaterialAssetNameThatExceedsMiraiSixtyFourByteLimit_VariantA"}`
+    long_b:=`{"name":"MI_VeryLongExampleMaterialAssetNameThatExceedsMiraiSixtyFourByteLimit_VariantB"}`
     ca,_:=cooked_material_parse(long_a)
     defer cooked_material_destroy(&ca)
     cb,_:=cooked_material_parse(long_b)

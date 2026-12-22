@@ -245,7 +245,7 @@ dx_output(e,0,0,3,d_c(0.5));
 }
 
 // The engine's buffers are read by the names of their members and resources, wherever a build
-// of the engine lays them out: registers and resources shifted from where Fortnite has them
+// of the engine lays them out: registers and resources shifted from where another version has them
 // translate to the same answers, and the members of one register to their own components.
 @(test)
 cooked_program_reads_engine_buffers_by_name :: proc(t:^testing.T) {
@@ -309,7 +309,7 @@ dx_output(e,0,0,3,d_c(0.5));
     for want in wants {
         testing.expectf(t,strings.contains(p.source,want),"the program has %q",want)
     }
-    // No register is answered by the number Fortnite's layout gives it.
+    // No register is answered by the number another layout gives it.
     testing.expect(t,!strings.contains(p.source,"case 44:")&&!strings.contains(p.source,"case 117:")&&!strings.contains(p.source,"case 301:"),"no register is answered by its number")
     testing.expect(t,len(p.notes)==1&&strings.contains(p.notes[0],"SomeUnansweredViewMember of View"),"the member left unanswered is a note")
     sky:=false

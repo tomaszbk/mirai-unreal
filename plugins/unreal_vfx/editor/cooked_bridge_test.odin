@@ -253,7 +253,7 @@ cooked_niagara_bridge_names_bitwise_and_zero_leaks :: proc(t:^testing.T) {
     make_doc :: proc(em_name:string) -> string {
         return strings.concatenate({`{
           "Schema": "ue5parse.niagara/2",
-          "Name": "NS_VeryLongCookedFortniteNiagaraSystemAssetNameExceedingLimit",
+          "Name": "NS_VeryLongCookedExampleNiagaraSystemAssetNameExceedingLimit",
           "Emitters": [{
             "Name": "`,em_name,`",
             "Renderers": [{"Kind": "sprite", "Class": "NiagaraSpriteRendererProperties"}],

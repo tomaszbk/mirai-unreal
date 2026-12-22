@@ -2419,13 +2419,13 @@ shading_models_wire_to_subsurface_and_diffuse_transmission :: proc(t:^testing.T)
     program_compiles(t,translated.program)
 }
 
-// High-ROI Fortnite nodes: Fresnel & ReflectionVectorWS (with honest normal-incidence
+// Nodes of character shaders: Fresnel & ReflectionVectorWS (with honest normal-incidence
 // notes), TwoSidedSign, render-origin-invariant PerInstanceRandom, CurveAtlasRowParameter,
 // and supported Particle* nodes translate cleanly; unavailable particle fields report
 // honestly as untranslated instead of aliasing wrong data.
 @(test)
-fortnite_nodes_translate_and_compile_to_slang :: proc(t:^testing.T) {
-    b:=material_begin("M_Fortnite_Nodes")
+character_nodes_translate_and_compile_to_slang :: proc(t:^testing.T) {
+    b:=material_begin("M_Character_Nodes")
     atlas:=fx.external(&b.p,"/Game/Curves/CA_Colors","/Script/Engine","CurveLinearColorAtlas","CA_Colors")
     sprite_tex:=fx.external(&b.p,"/Game/FX/T_Spark","/Script/Engine","Texture2D","T_Spark")
     w:=fx.writer(&b.p)
@@ -2475,9 +2475,9 @@ fortnite_nodes_translate_and_compile_to_slang :: proc(t:^testing.T) {
     fx.input_put(&m,"Metallic","ScalarMaterialInput",{expression=p_size,mask={true,false,false,false}})
     b.p.exports[0].data=fx.finish(&m)
     lib:Library
-    library_with(&lib,{"/Game/M/M_Fortnite_Nodes",fx.package_bytes(&b.p,"/Game/M/M_Fortnite_Nodes")})
+    library_with(&lib,{"/Game/M/M_Character_Nodes",fx.package_bytes(&b.p,"/Game/M/M_Character_Nodes")})
     defer library_destroy(&lib)
-    translated,ok:=translate_one(t,&lib,"/Game/M/M_Fortnite_Nodes")
+    translated,ok:=translate_one(t,&lib,"/Game/M/M_Character_Nodes")
     if !ok {return}
     defer translated_destroy(&translated)
     testing.expect_value(t,len(translated.untranslated),0)
