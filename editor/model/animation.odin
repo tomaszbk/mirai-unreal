@@ -187,9 +187,10 @@ bone_keys :: proc(r:^importer.Reader,a:^umesh.Animation,values:[]mm.Vec4,rate:f6
 bone_paths :: proc(r:^importer.Reader,bones:[]umesh.Bone) -> (paths:[]string,ok:bool) {
     paths=make([]string,len(bones),context.temp_allocator)
     for bone,i in bones {
-        label:=importer.target_segment(bone.name)
-        paths[i]=label if bone.parent<0 else fmt.tprintf("%s/%s",paths[bone.parent],label)
-        if len(paths[i])>=asset.NODE_PATH_CAPACITY {return nil,importer.fail(r,.Limit,"%s: the path of the bone %s exceeds %d bytes",r.file_name,paths[i],asset.NODE_PATH_CAPACITY-1)}
+        if bone.parent>=i || bone.parent< -1 {
+            return nil,importer.fail(r,.Malformed,"%s: bone %s has invalid parent %d",r.file_name,bone.name,bone.parent)
+        }
+        paths[i]=asset.node_path_join(paths[bone.parent] if bone.parent>=0 else "",bone.name)
     }
     return paths,true
 }

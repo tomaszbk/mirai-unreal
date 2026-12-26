@@ -9,9 +9,25 @@ import "core:testing"
 import "mirai:asset"
 import importer "mirai:cook/import"
 import fixture "project:plugins/unreal/editor/fixture/files"
+import umesh "project:plugins/unreal/editor/mesh"
 import anim "mirai:std/anim"
 import "mirai:std/base"
 import mm "mirai:std/math"
+
+@(test)
+deep_bone_paths_retain_the_leaf_and_distinguish_siblings :: proc(t:^testing.T) {
+    r:importer.Reader
+    bones:[64]umesh.Bone
+    for &bone,i in bones {bone.name="an/arm%joint";bone.parent=i-1}
+    bones[63].parent=61
+    bones[63].name="finger"
+    paths,ok:=bone_paths(&r,bones[:])
+    if !testing.expect(t,ok) {return}
+    testing.expect_value(t,paths[0],"an%2Farm%25joint")
+    for path in paths {testing.expect(t,len(path)<asset.NODE_PATH_CAPACITY)}
+    testing.expect(t,strings.has_suffix(paths[62],"/an%2Farm%25joint"))
+    testing.expect(t,strings.has_suffix(paths[63],"/finger"))
+}
 
 // <temp>/<name>/Project.uproject with the skeleton of the figure in
 // Content/Characters and the animation in Content/Animations.

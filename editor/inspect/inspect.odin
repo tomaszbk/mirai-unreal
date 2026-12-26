@@ -47,7 +47,7 @@ run :: proc(w:io.Writer,o:Options) -> bool {
     scratch:vmem.Arena
     defer vmem.arena_destroy(&scratch)
     context.temp_allocator=vmem.arena_allocator(&scratch)
-    if out!="" && os.make_directory_all(out)!=nil && !os.is_dir(out) {fmt.wprintfln(w,"unreal.inspect: cannot create '%s'",out);return false}
+    if out!="" && os.make_directory_all(out)!=nil {fmt.wprintfln(w,"unreal.inspect: cannot create '%s'",out);return false}
     files:[dynamic]string
     defer {
         for file in files {delete(file)}

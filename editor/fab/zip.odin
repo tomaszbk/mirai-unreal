@@ -59,7 +59,7 @@ zip_extract :: proc(path,folder:string,allocator:=context.allocator) -> (written
         }
         if u64(len(data))!=e.size || hash.crc32(data)!=e.crc {return out[:],fmt.aprintf("%s: %q does not match its checksum",path,e.name,allocator=allocator)}
         target:=path_join({folder,e.name},context.temp_allocator)
-        if made:=os.make_directory_all(filepath.dir(target));made!=nil && !os.is_dir(filepath.dir(target)) {
+        if made:=os.make_directory_all(filepath.dir(target));made!=nil {
             return out[:],fmt.aprintf("%s cannot be made: %v",filepath.dir(target),made,allocator=allocator)
         }
         if error:=os.write_entire_file(target,data);error!=nil {return out[:],fmt.aprintf("%s cannot be written: %v",target,error,allocator=allocator)}

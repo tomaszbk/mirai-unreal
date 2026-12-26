@@ -32,7 +32,7 @@ import "mirai:store"
 FORMAT :: importer.Format{
     name="Unreal",
     extensions={0=".uasset"},
-    version=3,
+    version=4,
     space=SPACE,
     sniff=sniff,
     read=read,
