@@ -602,7 +602,7 @@ materials_write :: proc(
 ) -> (report:importer.Import_Report,error:importer.Error) {
     arena:mem.Dynamic_Arena
     mem.dynamic_arena_init(&arena,context.allocator,context.allocator,block_size=1<<20,out_band_size=1<<20)
-    defer base.dynamic_arena_destroy(&arena)
+    defer mem.dynamic_arena_destroy(&arena)
     scratch:=mem.dynamic_arena_allocator(&arena)
     own:Builder
     b:=shared

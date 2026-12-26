@@ -107,7 +107,7 @@ build_fetch_files :: proc(b:^Build,wanted:[]int) -> (problem:string) {
     current:=-1
     for f in files {
         path:=build_staged(b,f,context.temp_allocator)
-        if made:=os.make_directory_all(filepath.dir(path));made!=nil && !os.is_dir(filepath.dir(path)) {return fmt.tprintf("%s cannot be made: %v",filepath.dir(path),made)}
+        if made:=os.make_directory_all(filepath.dir(path));made!=nil {return fmt.tprintf("%s cannot be made: %v",filepath.dir(path),made)}
         file,error:=os.open(path,{.Write,.Create,.Trunc})
         if error!=nil {return fmt.tprintf("%s cannot be written: %v",path,error)}
         ctx:sha1.Context
@@ -259,7 +259,7 @@ format_download :: proc(b:^Build,direct,folder:string,allocator:=context.allocat
 // Moves the file at path to target, over what was there.
 @(private="file")
 file_place :: proc(path,target:string) -> string {
-    if made:=os.make_directory_all(filepath.dir(target));made!=nil && !os.is_dir(filepath.dir(target)) {return fmt.tprintf("%s cannot be made: %v",filepath.dir(target),made)}
+    if made:=os.make_directory_all(filepath.dir(target));made!=nil {return fmt.tprintf("%s cannot be made: %v",filepath.dir(target),made)}
     if os.exists(target) {_=os.remove(target)}
     renamed:=os.rename(path,target)
     if renamed==nil {return ""}
