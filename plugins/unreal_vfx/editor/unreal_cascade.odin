@@ -110,7 +110,7 @@ cascade_required :: proc(c:^unreal_scene.Context,e:^Unreal_Emitter,required:leve
     info.flipbook={u32(max(real(d,required,"SubImages_Horizontal",1),1)),u32(max(real(d,required,"SubImages_Vertical",1),1))}
     life.method,_=level.enum_of(d,required,"InterpolationMethod","PSUVIM_None")
     sort,_:=level.enum_of(d,required,"SortMode","PSORTMODE_None")
-    info.sort=sort!="PSORTMODE_None"
+    info.sort=.On if sort!="PSORTMODE_None" else .Off
 }
 
 // The room of an emitter whose particles never die: every birth of its cycle

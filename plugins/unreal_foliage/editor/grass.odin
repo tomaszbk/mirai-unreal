@@ -289,7 +289,7 @@ grass_translate :: proc(c:^unreal_scene.Context,origin:[3]f32,winds:^Winds) -> (
         box:=volume.box(half)
         unreal_scene.component_set(c,e,"Volume",&box)
     }
-    shown:=foliage.Foliage{wind=result.wind,flutter=result.flutter,shadows=result.shadows,rays=false}
+    shown:=foliage.Foliage{wind=result.wind,flutter=result.flutter,shadows=result.shadows,rays=false,automatic={}}
     unreal_scene.component_set(c,e,"Foliage",&shown)
     return
 }

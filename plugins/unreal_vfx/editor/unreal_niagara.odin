@@ -598,7 +598,7 @@ niagara_renderer :: proc(c:^unreal_scene.Context,info:^effect.Particle_Info,rend
         if alignment,_:=level.enum_of(d,renderer,"Alignment","Unaligned");alignment=="VelocityAligned" {info.render=.Velocity}
         if images,ok:=vector_of(d,renderer,"SubImageSize");ok {info.flipbook={u32(max(images.x,1)),u32(max(images.y,1))}}
         sort,_:=level.enum_of(d,renderer,"SortMode","None")
-        info.sort=sort!="None"
+        info.sort=.On if sort!="None" else .Off
         material_set(c,info,renderer,"Material",niagara_sub_image_blend(d,renderer))
     case "NiagaraRibbonRendererProperties":
         if drawn {return false}
