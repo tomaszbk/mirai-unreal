@@ -1107,12 +1107,25 @@ static_switch :: proc(e:^Evaluator,o:Object,scope:i32) -> bool {
 SAMPLER_NAMES :: []string{
     "SAMPLERTYPE_Color","SAMPLERTYPE_Grayscale","SAMPLERTYPE_Alpha","SAMPLERTYPE_Normal","SAMPLERTYPE_Masks",
     "SAMPLERTYPE_DistanceFieldFont","SAMPLERTYPE_LinearColor","SAMPLERTYPE_LinearGrayscale","SAMPLERTYPE_Data","SAMPLERTYPE_External",
+    "SAMPLERTYPE_VirtualColor","SAMPLERTYPE_VirtualGrayscale","SAMPLERTYPE_VirtualAlpha",
+    "SAMPLERTYPE_VirtualNormal","SAMPLERTYPE_VirtualMasks",
+    "SAMPLERTYPE_VirtualLinearColor","SAMPLERTYPE_VirtualLinearGrayscale",
+}
+
+// A virtual texture uses the same texel encoding as its ordinary counterpart.
+@(private)
+texture_sampler :: proc(o:Object,fallback:Sampler) -> Sampler {
+    virtual:=[?]Sampler{.Color,.Grayscale,.Alpha,.Normal,.Masks,.Linear_Color,.Linear_Grayscale}
+    first:=len(SAMPLER_NAMES)-len(virtual)
+    value:=prop_enum(o,"SamplerType",SAMPLER_NAMES,int(fallback))
+    if value>=first {return virtual[value-first]}
+    return Sampler(value)
 }
 
 @(private)
 texture_object :: proc(e:^Evaluator,o:Object,scope:i32) -> u32 {
     ref:Texture_Ref
-    ref.sampler=Sampler(prop_enum(o,"SamplerType",SAMPLER_NAMES,0))
+    ref.sampler=texture_sampler(o,.Color)
     reference:=prop_object(o,"Texture")
     if class:=object_class(o);strings.has_suffix(class,"Parameter") || strings.has_suffix(class,"Parameter2D") {
         ref.parameter=prop_name(o,"ParameterName","")
@@ -1154,7 +1167,7 @@ texture_sample :: proc(e:^Evaluator,o:Object,scope:i32) -> Value {
     // The sampler of the sample is that of this expression, also for a texture object input.
     if connected {
         ref:=g.textures[g.nodes[tex].index]
-        ref.sampler=Sampler(prop_enum(o,"SamplerType",SAMPLER_NAMES,int(ref.sampler)))
+        ref.sampler=texture_sampler(o,ref.sampler)
         tex=texture(g,ref)
     }
     result:=NONE

@@ -136,6 +136,61 @@ a_graph_of_textures_and_constants_is_the_standard_model_with_its_textures_as_the
     testing.expect_value(t,len(translated.untranslated),0)
 }
 
+@(test)
+virtual_samplers_keep_their_texel_encoding :: proc(t:^testing.T) {
+    Case :: struct {name:string,sampler:Sampler}
+    cases:=[]Case{
+        {"VirtualColor",.Color},{"VirtualGrayscale",.Grayscale},{"VirtualAlpha",.Alpha},
+        {"VirtualNormal",.Normal},{"VirtualMasks",.Masks},{"VirtualLinearColor",.Linear_Color},
+        {"VirtualLinearGrayscale",.Linear_Grayscale},
+    }
+    for c,i in cases {
+        for connected in ([]bool{false,true}) {
+            b:=material_begin("M_Virtual")
+            w:=fx.writer(&b.p)
+            fx.object_put(&w,"Texture",texture_ref(&b,"T_Virtual"))
+            if connected {
+                fx.enum_put(&w,"SamplerType","EMaterialSamplerType","SAMPLERTYPE_VirtualMasks")
+                object:=expression(&b,"TextureObject","Source",&w)
+                w=fx.writer(&b.p)
+                fx.input_put(&w,"TextureObject","ExpressionInput",{expression=object})
+                fx.int_put(&w,"SamplerType",i32(10+i))
+            } else {
+                fx.enum_put(&w,"SamplerType","EMaterialSamplerType",fmt.tprintf("SAMPLERTYPE_%s",c.name))
+            }
+            if c.sampler==.Normal {
+                pan:=fx.writer(&b.p)
+                fx.float_put(&pan,"SpeedX",0.1)
+                uv:=expression(&b,"Panner","Pan",&pan)
+                fx.input_put(&w,"Coordinates","ExpressionInput",{expression=uv})
+            }
+            sample:=expression(&b,"TextureSample","Sample",&w)
+            m:=fx.writer(&b.p)
+            if c.sampler==.Normal {
+                fx.input_put(&m,"Normal","VectorMaterialInput",{expression=sample,mask=RGB})
+            } else {
+                fx.input_put(&m,"BaseColor","ColorMaterialInput",{expression=sample,mask=RGB})
+            }
+            b.p.exports[0].data=fx.finish(&m)
+            lib:Library
+            library_with(&lib,{"/Game/M/M_Virtual",fx.package_bytes(&b.p,"/Game/M/M_Virtual")})
+            defer library_destroy(&lib)
+            material,_:=object_find(&lib,"/Game/M/M_Virtual")
+            tr,error:=translate(&lib,material)
+            if !testing.expect_value(t,error.code,Error_Code.None) {continue}
+            defer translated_destroy(&tr)
+            if c.sampler==.Normal {
+                testing.expect(t,strings.contains(tr.program.source,"=unreal_normal(mirai_sample_texture("))
+                testing.expect(t,strings.contains(tr.program.source,`"normal":true`))
+            } else {
+                row,direct:=image_direct(&tr.graph,tr.images[.Base_Color],RGB)
+                testing.expectf(t,direct && tr.graph.textures[row].sampler==c.sampler,
+                    "%s, connected %v",c.name,connected)
+            }
+        }
+    }
+}
+
 // The same graph read from inputs saved as tagged structs, before UE4 4.17.
 @(test)
 inputs_saved_as_tagged_structs_read_as_native_ones :: proc(t:^testing.T) {

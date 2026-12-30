@@ -408,6 +408,8 @@ it names). Everything lives in the library's arena.
 
 - **UV sets.** The graph reads the mesh's sets: each Unreal set the outputs read is moved to the
   mesh set that holds it (`uv_sets`, lowest first).
+- **Streaming virtual textures.** Samples keep their color, linear, mask or normal encoding
+  when read from an ordinary image. This also applies to a sample fed by a texture object.
 - **Standard model.** Each output is a constant factor times a per-texel part whose samples read
   the same coordinate, affine in a UV set:
   the factor is the material's value and the part, the map's image, with the coordinate's scale
