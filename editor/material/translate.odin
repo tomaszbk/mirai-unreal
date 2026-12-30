@@ -701,17 +701,23 @@ translate_values :: proc(t:^Translated_Material,e:^Evaluator,roots:[Attribute]u3
         return
     }
     if with_colors==NONE {with_colors=base_color_lit(e,roots[.Base_Color],scattered,roots,connected,blend,shading,thin)}
-    // A mask map cuts a masked material, never its program. A mask no map
-    // holds (it moves, it reads the place or noise) is drawn blended by the
-    // program, covering whole where the mask reaches the cutoff and nothing
-    // elsewhere: the same cut, as a fire card or a dissolve has it.
-    program_alpha:=info.alpha_mode==.Mask?NONE:alpha_root
+    // The view and sun maps test the program's alpha against the material cutoff.
+    // Use a map alone when it can express the entire cut, as it also works for rays.
+    program_alpha:=alpha_root
     mask:Mask_Map
-    if info.alpha_mode==.Mask && alpha_root!=NONE && e.landscape==nil {
-        mask=mask_find(t,e,alpha_root)
-        if !mask.ok {
-            info.alpha_mode=.Blend
-            program_alpha=binary(g,.Step,scalar(g,info.alpha_cutoff),convert(g,alpha_root,1))
+    if info.alpha_mode==.Mask {
+        program_alpha=NONE
+        if alpha_root!=NONE && e.landscape==nil {
+            mask=mask_find(g,alpha_root)
+            if !mask.ok {
+                program_alpha=alpha_root
+                mask=mask_find(g,mask_cutout(g,alpha_root))
+                if mask.ok {
+                    note(e,"rays and probes use the cutout texture without its opacity mask modulation")
+                } else {
+                    note(e,"the opacity mask needs a program, so rays and probes see the whole surface")
+                }
+            }
         }
     }
     if info.alpha_mode==.Blend {
@@ -734,44 +740,37 @@ Mask_Map :: struct {
     ok:bool,
 }
 
-// The mask map of a masked material with a program: its opacity mask when it
-// is a per-texel function of textures read at one uv set of the mesh, times
-// and plus constants, times a constant. A mask map holds no vertex colors:
-// the vertex color alpha that multiplies the mask is left out. Any other mask
-// is no mask map. A note says what was left out, or why it is none.
 @(private)
-mask_find :: proc(t:^Translated_Material,e:^Evaluator,alpha:u32) -> (mask:Mask_Map) {
-    g:=&t.graph
-    alpha:=alpha
-    if rest:=strip_vertex_alpha(g,alpha);rest!=NONE {
-        note(e,"its opacity mask multiplies the vertex color alpha, which a mask map does not hold: its mask is the rest of it")
-        alpha=rest
-    }
+mask_find :: proc(g:^Graph,alpha:u32) -> (mask:Mask_Map) {
     form,ok:=map_form(g,alpha)
-    why:string
-    mapping:asset.Material_Map
-    switch {
-    case !ok:
-        why="it samples textures at more than one set of coordinates"
-        for n in nodes_under(g,{alpha},{.Sample}) {
-            if op:=g.nodes[n].op;op in PROGRAM {why=fmt.tprintf("it reads %v",op);break}
-        }
-    case form.image==NONE:
-        mask.factor,mask.image,mask.ok=form.factor.x,NONE,true
-        return
-    case:
-        mapping,ok=uv_transform(g,form.uv)
-        if ok {break}
-        why="its texture coordinates are not a uv set of the mesh times and plus constants"
-        for n in nodes_under(g,{form.uv}) {
-            if op:=g.nodes[n].op;op in PROGRAM && op!=.UV {why=fmt.tprintf("its texture coordinates read %v",op);break}
-        }
-    }
-    if !ok {
-        note(e,"its opacity mask is not a texture at a uv set, which a mask map holds (%s): it is drawn blended, whole where the mask reaches the cutoff",why)
-        return
-    }
+    if !ok {return}
+    if form.image==NONE {return {NONE,{},form.factor.x,true}}
+    mapping,affine:=uv_transform(g,form.uv)
+    if !affine {return}
     return {convert(g,form.image,1),mapping,form.factor.x,true}
+}
+
+// A texture channel shared by the cuts on both sides of a fade. A multiplier
+// or subtraction can reduce its coverage. Never choose between unrelated cuts.
+@(private)
+mask_cutout :: proc(g:^Graph,alpha:u32) -> u32 {
+    cut:=make([]u32,len(g.nodes),context.temp_allocator)
+    for n in nodes_under(g,{alpha},{.Sample}) {
+        node:=g.nodes[n]
+        a,b:=node.args[0],node.args[1]
+        cut[n]=NONE
+        #partial switch node.op {
+        case .Swizzle:
+            if node.width==1 && g.nodes[a].op==.Sample {cut[n]=n}
+        case .Sub,.Saturate:cut[n]=cut[a]
+        case .Mul:
+            if cut[a]==NONE || cut[a]==cut[b] {cut[n]=cut[b]}
+            if cut[b]==NONE {cut[n]=cut[a]}
+        case .Lerp:
+            if cut[a]==cut[b] {cut[n]=cut[a]}
+        }
+    }
+    return cut[alpha]
 }
 
 // Gives a masked material its mask map after its program is built (which
@@ -784,20 +783,6 @@ mask_map_apply :: proc(t:^Translated_Material,mask:Mask_Map) {
     if mask.image==NONE {return}
     t.images[.Mask]=Map_Image{{NONE,NONE,NONE,mask.image}}
     t.info.maps.mask=mask.mapping
-}
-
-// What multiplies the alpha of the vertex colors in n; NONE when n is no such product.
-@(private)
-strip_vertex_alpha :: proc(g:^Graph,n:u32) -> u32 {
-    if n==NONE || g.nodes[n].op!=.Mul {return NONE}
-    is_alpha :: proc(g:^Graph,n:u32) -> bool {
-        node:=g.nodes[n]
-        return node.op==.Swizzle && node.width==1 && node.swizzle[0]==3 && g.nodes[node.args[0]].op==.Vertex_Color
-    }
-    node:=g.nodes[n]
-    if is_alpha(g,node.args[0]) {return node.args[1]}
-    if is_alpha(g,node.args[1]) {return node.args[0]}
-    return NONE
 }
 
 // Default subsurface scattering radius in metres (within MATERIAL_SUBSURFACE_RADIUS_MAX = 0.1).

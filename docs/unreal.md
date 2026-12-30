@@ -387,14 +387,15 @@ it names). Everything lives in the library's arena.
   read (position, tangent, subsurface, depth) are not evaluated, nor is `WorldPositionOffset`: a
   Mirai material does not move its vertices (the engine deforms surfaces with three fixed
   mechanisms). Foliage reads it apart: [wind](translators.md#foliage-unreal_foliage).
-- **Approximations** (in `notes`): `ActorPositionWS` is the object's pivot; `PerInstanceRandom` is
-  0.5; `VertexInterpolator` passes its input, computed per pixel; `TwoSidedSign` is 1 (Mirai flips
-  a back face's frame); `CameraVectorWS`, `ReflectionVectorWS` and `Fresnel` take the direction
-  toward the eye of the view that draws the point (`view_direction`), as Unreal's; a baked material
-  takes `Fresnel` at normal incidence. `CameraPositionWS` is the eye (`eye_distance` along
-  `view_direction`), the same at every pixel; the view and camera spaces of `Transform` look along
-  the ray from the eye to the point, their sides along the surface: a program knows the eye, not
-  the forward of the view nor its sides; `EyeAdaptationInverse` is 1 and leaves emission relative
+- **Approximations.** `ActorPositionWS` is the object's pivot. Surface programs hash its world
+  position in centimeters for `PerInstanceRandom` and compare the shading and vertex normals for
+  `TwoSidedSign`. Sky and offset evaluation use 0.5 and 1 respectively. `VertexInterpolator`
+  passes its input, computed per pixel. `CameraVectorWS`, `ReflectionVectorWS` and `Fresnel`
+  take the direction toward the eye of the view that draws the point (`view_direction`).
+  A baked material takes `Fresnel` at normal incidence. `CameraPositionWS` is the eye
+  (`eye_distance` along `view_direction`), the same at every pixel. The view and camera spaces
+  of `Transform` look along the ray from the eye to the point, their sides along the surface.
+  A program only knows the eye position. `EyeAdaptationInverse` is 1 and leaves emission relative
   to exposure (`Relative`). A sample's mip level (`TMVM_MipLevel`) or bias (`TMVM_MipBias`) is a
   sample by the derivatives that take it: 2^level texels of the finest, or those of its
   coordinates times 2^bias. Additive blend maps directly to `Alpha_Mode.Additive`.
@@ -456,16 +457,12 @@ it names). Everything lives in the library's arena.
   sample, noise, a `Custom`, vertex colors, the tangent frame, layer weights) or custom HLSL that
   samples by implicit derivatives leave the whole program on the derivatives of the quad, never
   mixing both, with a note that names the node.
-- **Mask of a masked program.** A masked material is cut by its mask map, never by its program,
-  which leaves alpha alone: when the opacity mask is a per-texel function of textures at one uv
-  set of the mesh times and plus constants, times a constant, the translation writes it as the
-  mask map (`images[.Mask]`, `maps.mask`), the texture itself when the mask is its alpha and that
-  function baked otherwise, the constant in its opacity or its cutoff; its cards are cut to it.
-  The vertex color alpha that multiplies it is left out with a warning, as a mask map holds no
-  vertex colors. Any other mask (moving or world-space coordinates, noise: a fire card, a
-  dissolve) is no mask map: the material is blended, its program covering whole where the mask
-  reaches the cutoff and nothing elsewhere, and the import says why. A mask that keeps every point (unconnected, or a
-  constant that reaches the cutoff) tests nothing: the material is opaque.
+- **Masked programs.** A cutout that fits a single map uses the texture alpha directly or
+  bakes the per-texel expression at its UV transform. For moving or modulated masks, the
+  program writes the full opacity mask to `s.alpha`. The view and sun shadows test it against
+  the material cutoff. Rays, probes, outlines and raster fallback use the shared cutout
+  channel when one can be identified across fades and multipliers. Otherwise they see the
+  whole surface. An unconnected mask or a constant reaching the cutoff is opaque.
 - **World-space normals.** When `bTangentSpaceNormal` is false, a connected `Normal` (including a
   constant such as world-up `(0,0,1)`) is taken in Unreal world space and written to the program
   through `unreal_to_mirai` rather than `unreal_tangent_to_world` or a landscape's tangent frame;

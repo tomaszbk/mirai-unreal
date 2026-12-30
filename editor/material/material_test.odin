@@ -1235,6 +1235,64 @@ a_mask_that_keeps_every_point_is_opaque :: proc(t:^testing.T) {
     }
 }
 
+@(test)
+modulated_cutouts_keep_their_mask_and_program_coverage :: proc(t:^testing.T) {
+    Kind :: enum {Product,Fade,Distinct}
+    for kind in Kind {
+        b:=material_begin("M_Cutout")
+        w:=fx.writer(&b.p)
+        colors:=expression(&b,"VertexColor","Colors",&w)
+        green:=fx.Input{expression=colors,mask={false,true,false,false}}
+        albedo:=sample_expression(&b,"Albedo","T_Albedo","")
+        cut:=fx.Input{expression=albedo,mask={false,false,false,true}}
+        w=fx.writer(&b.p)
+        fx.input_put(&w,"A","ExpressionInput",cut)
+        op:="LinearInterpolate"
+        switch kind {
+        case .Product:
+            op="Multiply"
+            fx.input_put(&w,"B","ExpressionInput",green)
+        case .Fade,.Distinct:
+            other:=sample_expression(&b,"Other","T_Other","SAMPLERTYPE_Masks")
+            end:=fx.Input{expression=other,mask={false,false,true,false}}
+            if kind==.Fade {
+                sub:=fx.writer(&b.p)
+                fx.input_put(&sub,"A","ExpressionInput",cut)
+                fx.input_put(&sub,"B","ExpressionInput",end)
+                end={expression=expression(&b,"Subtract","Reduced",&sub)}
+            }
+            fx.input_put(&w,"B","ExpressionInput",end)
+            fx.input_put(&w,"Alpha","ExpressionInput",green)
+        }
+        mask:=expression(&b,op,"Cutout",&w)
+        m:=fx.writer(&b.p)
+        fx.enum_put(&m,"BlendMode","EBlendMode","BLEND_Masked")
+        fx.float_put(&m,"OpacityMaskClipValue",0.37)
+        fx.input_put(&m,"OpacityMask","ScalarMaterialInput",{expression=mask})
+        b.p.exports[0].data=fx.finish(&m)
+        lib:Library
+        library_with(&lib,{"/Game/M/M_Cutout",fx.package_bytes(&b.p,"/Game/M/M_Cutout")})
+        defer library_destroy(&lib)
+        material,_:=object_find(&lib,"/Game/M/M_Cutout")
+        tr,error:=translate(&lib,material)
+        if !testing.expect_value(t,error.code,Error_Code.None) {continue}
+        defer translated_destroy(&tr)
+        testing.expect_value(t,tr.info.alpha_mode,asset.Alpha_Mode.Mask)
+        testing.expect_value(t,tr.info.alpha_cutoff,f32(0.37))
+        testing.expect_value(t,tr.vertex_colors,Vertex_Colors.Program)
+        src:=tr.program.source
+        testing.expect(t,strings.contains(src,"s.alpha=") && strings.contains(src,"ctx.vertex_color"))
+        testing.expect(t,!strings.contains(src,"step(0.37,"))
+        if kind!=.Product {testing.expect(t,strings.contains(src,"lerp("))}
+        row,direct:=image_direct(&tr.graph,tr.images[.Mask],{false,false,false,true})
+        if kind==.Distinct {
+            testing.expect_value(t,tr.images[.Mask].channels[3],NONE)
+        } else {
+            testing.expect(t,direct && tr.graph.textures[row].name=="T_Albedo")
+        }
+    }
+}
+
 @(private="file")
 attribute_guids_put :: proc(w:^fx.Writer,property:string,attributes:[]Attribute) {
     bodies:=make([][]u8,len(attributes),context.temp_allocator)

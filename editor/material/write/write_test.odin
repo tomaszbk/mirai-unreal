@@ -256,15 +256,10 @@ leaves_package :: proc() -> []u8 {
     return fx.package_bytes(&p,"/Game/M/M_Leaves")
 }
 
-// A masked material with a program is cut by its mask map, never by its
-// program, when its opacity mask is a texture at a uv set of the mesh: the
-// texture itself when it is its alpha, else that alpha baked, with the map
-// and the cutoff over the constant that multiplies it. The vertex color
-// alpha that multiplies it is left out with a warning; any other mask (one
-// that moves, as a fire) is drawn blended, its program covering whole where
-// the mask reaches the cutoff, and the import says why.
+// A static cut needs only its map. Moving and vertex-modulated cuts use
+// program alpha, with a map for rays when there is a static cutout.
 @(test)
-the_mask_of_a_masked_program_is_its_mask_map_when_it_is_a_texture_at_a_uv_set :: proc(t:^testing.T) {
+masked_programs_write_their_static_cutouts_for_rays :: proc(t:^testing.T) {
     lib:material.Library
     material.library_init(&lib,nil)
     defer material.library_destroy(&lib)
@@ -279,21 +274,21 @@ the_mask_of_a_masked_program_is_its_mask_map_when_it_is_a_texture_at_a_uv_set ::
     r.materials.allocator,r.images.allocator,r.warnings.allocator=context.temp_allocator,context.temp_allocator,context.temp_allocator
     r.image_rows.allocator,r.material_names.allocator=context.temp_allocator,context.temp_allocator
     Case :: struct {name:string,given:bool,scale:[2]f32,cutoff:f32,warned:string}
-    cases:=[]Case{{"M_Alpha",true,{1,1},0.5,""},{"M_Red",true,{2,2},0.25,""},{"M_Moving",false,{},0,"Time"},{"M_Faded",true,{1,1},0.5,"vertex color alpha"}}
+    cases:=[]Case{{"M_Alpha",true,{1,1},0.5,""},{"M_Red",true,{2,2},0.25,""},{"M_Moving",false,{},0,"whole surface"},{"M_Faded",true,{1,1},0.5,"without its opacity mask modulation"}}
     for c,i in cases {
         object,found:=material.object_find(&lib,strings.concatenate({"/Game/M/M_Leaves.",c.name},context.temp_allocator))
         if !testing.expect(t,found) {return}
         translated,error:=material.translate(&lib,object)
         if !testing.expect_value(t,error.code,material.Error_Code.None) {return}
         defer material.translated_destroy(&translated)
-        if !testing.expectf(t,!material.translated_is_standard(&translated) && translated.info.alpha_mode==(asset.Alpha_Mode.Mask if c.given else .Blend),"%s is a program, masked or blended: %v",c.name,translated.info.alpha_mode) {continue}
+        if !testing.expectf(t,!material.translated_is_standard(&translated) && translated.info.alpha_mode==.Mask,"%s is a masked program: %v",c.name,translated.info.alpha_mode) {continue}
         warned:=len(r.warnings)
         row:=reader_material(&r,&b,&translated,i)
         imported:=r.materials[row]
         said:=c.warned==""
         for w in r.warnings[warned:] {said||=strings.contains(w,c.warned)}
         testing.expectf(t,said,"%s says what it leaves out (%s): %v",c.name,c.warned,r.warnings[warned:])
-        testing.expectf(t,strings.contains(translated.program.source,"s.alpha=")!=c.given && (c.given || strings.contains(translated.program.source,"step(")),"%s: its program sets alpha only to cover a blended cut: %s",c.name,translated.program.source)
+        testing.expectf(t,strings.contains(translated.program.source,"s.alpha=")==(c.warned!=""),"%s: only a dynamic cut writes alpha: %s",c.name,translated.program.source)
         image_row:=imported.images[.Mask]
         if !testing.expectf(t,(image_row>=0)==c.given,"%s has a mask map: %v",c.name,image_row>=0) {continue}
         if !c.given {continue}
